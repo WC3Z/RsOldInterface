@@ -6,6 +6,8 @@ local colour_scheme = require("src/game/colour_scheme")
 local settings = require("src/database/settings")
 local saved_schemes = require("src/database/saved_schemes")
 local guard = require("src/game/guard")
+local json_utils = require("src/utils/json_utils")
+local base64_utils = require("src/utils/base64_utils")
 
 local settings_window = {}
 
@@ -269,9 +271,9 @@ local function add_part_colour_choices(page)
 end
 
 -- Asks for a name for one of the player's own schemes.
----@param title string
----@param start_name string What the name field starts with.
----@param on_named fun(name: string) Called with the name, tidied, when it's saved.
+---@param title      string
+---@param start_name string            What the name field starts with.
+---@param on_named   fun(name: string) Called with the name, tidied, when it's saved.
 local function ask_for_name(title, start_name, on_named)
     local name_field
     open_dialog(function (parent)
@@ -283,7 +285,7 @@ local function ask_for_name(title, start_name, on_named)
                 name_field = dialog_window:AddTextField({
                     text = start_name,
                     placeholder = "Name",
-                    maxLength = saved_schemes.longest_name,
+                    maxLength = saved_schemes.longest_name
                 })
             end,
             actions = {
@@ -291,7 +293,7 @@ local function ask_for_name(title, start_name, on_named)
                     label = "Cancel",
                     onClick = function ()
                         return true
-                    end,
+                    end
                 },
                 {
                     label = "Save",
@@ -304,9 +306,9 @@ local function ask_for_name(title, start_name, on_named)
                         end
                         on_named(name)
                         return true
-                    end,
-                },
-            },
+                    end
+                }
+            }
         })
     end)
 end
@@ -324,7 +326,7 @@ local function ask_to_delete(name)
                 saved_schemes.delete(name)
                 setting_changed()
                 build_again_soon()
-            end,
+            end
         })
     end)
 end
@@ -361,7 +363,7 @@ local function add_saved_scheme_choice(page)
             saved_schemes.select(scheme.name)
             setting_changed()
             build_again_soon()
-        end,
+        end
     })
 
     -- Changes are drawn straight away, but only kept in the scheme once they're saved.
@@ -371,12 +373,14 @@ local function add_saved_scheme_choice(page)
             settings.save_changes()
             -- The dropdown no longer marks it unsaved.
             build_again_soon()
-        end, { disabled = not has_unsaved_changes }),
+        end, { disabled = not has_unsaved_changes }
+        ),
         revert = page:AddSimpleButton("Revert", function ()
             settings.revert_changes()
             setting_changed()
             build_again_soon()
-        end, { inline = true, disabled = not has_unsaved_changes }),
+        end, { inline = true, disabled = not has_unsaved_changes }
+        )
     }
 
     add_colour_choice(page, {
@@ -392,7 +396,7 @@ local function add_saved_scheme_choice(page)
             settings.set_custom_tint(nil)
             setting_changed()
             build_again_soon()
-        end,
+        end
     })
 
     page:AddSimpleButton("New", function ()
@@ -407,17 +411,21 @@ local function add_saved_scheme_choice(page)
             saved_schemes.rename(selected_name, name)
             build_again_soon()
         end)
-    end, { inline = true })
+    end, { inline = true }
+    )
     page:AddSimpleButton("Delete", function ()
         ask_to_delete(selected_name)
-    end, { inline = true })
+    end, { inline = true }
+    )
 end
 
 ---@param page table A tab's page.
 local function add_colour_scheme_choice(page)
     save_buttons = nil
     page:AddTitle("Colour scheme")
-    page:AddText("Classic blue and DarkScape use their own art. The others are one colour. Custom has schemes of your own.")
+    page:AddText(
+        "Classic blue and DarkScape use their own art. The others are one colour. Custom has schemes of your own."
+    )
 
     local entries = {}
     for index, scheme in ipairs(colour_scheme.all) do
@@ -456,33 +464,73 @@ local function add_colour_scheme_choice(page)
 
     page:AddSimpleButton("Import custom scheme", function ()
         local import_field
-        local game_area_component = game_area()
-        if game_area_component == nil then
-            return
-        end
-        dialog = prettyui.Dialog.new(game_area_component, {
-            title = "Import a custom scheme",
-            width = 360,
-            height = 160,
-            content = function (window)
-                import_field = window:AddTextField({ placeholder = "Import token" })
-            end,
-            actions = {
-                {
-                    label = "Cancel",
-                    onClick = function ()
-                        return true
-                    end
-                },
-                {
-                    label = "Import",
-                    onClick = function ()
-                        -- todo - import
-                        return true
-                    end
+        local error_text
+        open_dialog(function (parent)
+            return prettyui.Dialog.new(parent, {
+                title = "Import a custom scheme",
+                width = 360,
+                height = 160,
+                content = function (window)
+                    import_field = window:AddTextField({ placeholder = "Import token" })
+                    error_text = window:AddText({ text = "", colour = 0xFF6060FF })
+                end,
+                actions = {
+                    {
+                        label = "Cancel",
+                        onClick = function ()
+                            return true
+                        end
+                    },
+                    {
+                        label = "Import",
+                        onClick = function ()
+                            local json_text = base64_utils.decode(import_field:GetText())
+                            local imported = json_text and json_utils.decode(json_text)
+                            if type(imported) ~= "table" then
+                                error_text.content = "That isn't a scheme token"
+                                return false
+                            end
+                            local scheme, problem = saved_schemes.from_import(imported)
+                            if scheme == nil then
+                                error_text.content = problem
+                                return false
+                            end
+
+                            saved_schemes.add(scheme)
+                            settings.set_colour_scheme(colour_scheme.custom_key)
+                            setting_changed()
+                            build_again_soon()
+                            return true
+                        end
+                    }
                 }
-            }
-        })
+            })
+        end)
+    end)
+
+    page:AddSimpleButton("Export custom scheme", function ()
+        local scheme = saved_schemes.selected()
+        local export_key = base64_utils.encode(json_utils.encode(saved_schemes.for_export(scheme)))
+
+        open_dialog(function (parent)
+            return prettyui.Dialog.new(parent, {
+                title = "Export " .. scheme.name,
+                width = 360,
+                height = 160,
+                content = function (window)
+                    window:AddText({ text = "Click the field, ctrl + a then ctrl + c to copy" })
+                    window:AddTextField({ text = export_key })
+                end,
+                actions = {
+                    {
+                        label = "Close",
+                        onClick = function ()
+                            return true
+                        end
+                    }
+                }
+            })
+        end)
     end)
 end
 

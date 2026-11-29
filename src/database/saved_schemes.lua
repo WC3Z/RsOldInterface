@@ -1,12 +1,17 @@
 -- The player's own colour schemes, which the Custom scheme switches between: each has a name, the
 -- premade scheme it started from and the player's colours over it. Kept in the order they were
 -- made, with the one that's picked remembered by its name.
+local colour_scheme = require("src/game/colour_scheme")
+local sprite_groups = require("src/game/sprite_groups")
+
 local saved_schemes = {}
 
 local schemes_key = "custom_schemes"
 local selected_key = "custom_scheme_selected"
 
 saved_schemes.longest_name = 24
+-- The version of what an exported scheme holds. An import of another version is turned down.
+saved_schemes.export_version = 1
 
 ---@class SavedScheme
 ---@field name string
@@ -67,22 +72,6 @@ function saved_schemes.copy_look(look)
     }
 end
 
----@return SavedScheme[]
-function saved_schemes.all()
-    local schemes = PersistentDB:GetStructuredData(schemes_key)
-    if type(schemes) ~= "table" then
-        return {}
-    end
-    for _, scheme in ipairs(schemes) do
-        -- An empty table may not be saved as one.
-        scheme.part_tints = scheme.part_tints or {}
-        if scheme.draft then
-            scheme.draft.part_tints = scheme.draft.part_tints or {}
-        end
-    end
-    return schemes
-end
-
 ---@param schemes SavedScheme[]
 local function save_all(schemes)
     PersistentDB:SetStructuredData(schemes_key, schemes)
@@ -105,7 +94,9 @@ end
 ---@param text string
 ---@return string?
 function saved_schemes.clean_name(text)
-    local trimmed = text:match("^%s*(.-)%s*$"):sub(1, saved_schemes.longest_name)
+    local shortened = text:match("^%s*(.-)%s*$"):sub(1, saved_schemes.longest_name)
+    -- Again, in case it was cut at a space.
+    local trimmed = shortened:match("^(.-)%s*$")
     return trimmed ~= "" and trimmed or nil
 end
 
@@ -122,6 +113,104 @@ local function free_name(schemes, wanted)
         number = number + 1
     end
     return wanted .. " (" .. number .. ")"
+end
+
+---@param value any
+---@return boolean # Whether it's a colour, 0xRRGGBB.
+local function is_colour(value)
+    return math.type(value) == "integer" and value >= 0 and value <= 0xFFFFFF
+end
+
+-- What a scheme is drawn as, built only from what it should hold, each checked: anything else in
+-- it is left out. Nil and what's wrong when it isn't a look.
+---@param look table
+---@return SchemeLook?
+---@return string? problem What to tell the player.
+local function checked_look(look)
+    local base = look.base
+    if type(base) ~= "string" or base == colour_scheme.custom_key or colour_scheme.find(base) == nil then
+        return nil, "That scheme starts from a scheme this plugin doesn't have"
+    end
+    if look.tint ~= nil and not is_colour(look.tint) then
+        return nil, "That scheme's colour isn't a colour"
+    end
+    if not is_colour(look.heading_text) or not is_colour(look.body_text)
+        or type(look.own_text_colours) ~= "boolean" then
+        return nil, "That scheme's text colours aren't colours"
+    end
+
+    -- Parts this version doesn't know (from a newer one) are left out, not turned down.
+    local part_tints = {}
+    if type(look.part_tints) == "table" then
+        for _, part in ipairs(sprite_groups.colour_parts) do
+            local rgb = look.part_tints[part.key]
+            if is_colour(rgb) then
+                part_tints[part.key] = rgb
+            end
+        end
+    end
+    return {
+        base = base,
+        tint = look.tint,
+        part_tints = part_tints,
+        own_text_colours = look.own_text_colours,
+        heading_text = look.heading_text,
+        body_text = look.body_text,
+    }, nil
+end
+
+---@param name any
+---@return string?
+local function checked_name(name)
+    return type(name) == "string" and saved_schemes.clean_name(name) or nil
+end
+
+-- A scheme from what another player exported (see checked_look). Nil and what's wrong when it
+-- isn't a scheme.
+---@param imported table
+---@return SavedScheme?
+---@return string? problem What to tell the player.
+function saved_schemes.from_import(imported)
+    if imported.version ~= saved_schemes.export_version then
+        return nil, "That scheme is from another version of the plugin"
+    end
+    local scheme, problem = checked_look(imported)
+    if scheme == nil then
+        return nil, problem
+    end
+    ---@cast scheme SavedScheme
+    scheme.name = checked_name(imported.name) or "Imported scheme"
+    return scheme, nil
+end
+
+-- The schemes, each as it should be. One saved broken (by an older version of the plugin) is
+-- mended where it can be and left out where it can't, and the mended list saved.
+---@return SavedScheme[]
+function saved_schemes.all()
+    local saved = PersistentDB:GetStructuredData(schemes_key)
+    if type(saved) ~= "table" then
+        return {}
+    end
+    local schemes = {}
+    local was_mended = false
+    for _, record in ipairs(saved) do
+        local scheme = type(record) == "table" and checked_look(record) or nil
+        if scheme ~= nil then
+            ---@cast scheme SavedScheme
+            scheme.name = free_name(schemes, checked_name(record.name) or "Unnamed scheme")
+            scheme.draft = type(record.draft) == "table" and checked_look(record.draft) or nil
+            if scheme.name ~= record.name or (record.draft ~= nil and scheme.draft == nil) then
+                was_mended = true
+            end
+            schemes[#schemes + 1] = scheme
+        else
+            was_mended = true
+        end
+    end
+    if was_mended then
+        save_all(schemes)
+    end
+    return schemes
 end
 
 -- Where the picked scheme is, or the first when the picked one is gone.
@@ -196,5 +285,18 @@ function saved_schemes.change_selected(change)
         save_all(schemes)
     end
 end
+
+
+-- What an exported scheme holds: the scheme as it's drawn (with its unsaved changes), its name and
+-- the version of what's exported.
+---@param scheme SavedScheme
+---@return table
+function saved_schemes.for_export(scheme)
+    local export = saved_schemes.copy_look(scheme.draft or scheme)
+    export.name = scheme.name
+    export.version = saved_schemes.export_version
+    return export
+end
+
 
 return saved_schemes
