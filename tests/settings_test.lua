@@ -440,20 +440,20 @@ assert(colour_scheme.part_tint({}, "buttons") == nil, "and none in the classic s
 
 -- Which part of the interface a sprite belongs to.
 for sprite_name, part_key in pairs({
-    RS3_PARENT_FRAME_SIDE_TILE = "frames",
-    RS3_HUD_WINDOW_CORNER_TOP = "frames",
-    RS3_CONTENT_FRAME_0 = "frames",
-    RS3_PARENT_BANNER_BAR_TILE = "title_bars",
-    RS3_CHILD_HEADER_TILE = "title_bars",
-    RS3_MODAL_WINDOW_1_TITLE_TILE = "title_bars",
-    RS3_CHILD_TAB_SELECTED = "tabs",
-    RS3_PARENT_TAB_CURRENT_LEFT = "tabs",
-    BANK_TABS_HORIZONTAL_2 = "tabs",
-    RS3_BTN_CHILD_TAB_SCROLL_SML_0 = "tabs",
+    RS3_PARENT_FRAME_SIDE_TILE = "big_frames",
+    RS3_HUD_WINDOW_CORNER_TOP = "hud_frames",
+    RS3_CONTENT_FRAME_0 = "content_frames",
+    RS3_PARENT_BANNER_BAR_TILE = "big_title_bars",
+    RS3_CHILD_HEADER_TILE = "docked_title_bars",
+    RS3_MODAL_WINDOW_1_TITLE_TILE = "modal_title_bars",
+    RS3_CHILD_TAB_SELECTED = "docked_tabs",
+    RS3_PARENT_TAB_CURRENT_LEFT = "big_tabs",
+    BANK_TABS_HORIZONTAL_2 = "bank_tabs",
+    RS3_BTN_CHILD_TAB_SCROLL_SML_0 = "docked_tabs",
     RS3_CHILD_CONTENT_TILE = "backgrounds",
     RS3_CONTENT_FRAME_4 = "backgrounds",
     RS3_BTN_MAIN_NEUTRAL_0 = "buttons",
-    BUTTON_CORNERED_POSITIVE = "buttons",
+    BUTTON_CORNERED_POSITIVE = "accept_buttons",
     BUTTON_ACCORDION_24PX = "buttons",
     RS3_BTN_MODAL_WINDOW_1_CLOSE_NML = "small_buttons",
     RS3_BTN_INCREASE_ACTIVE_SMALL = "small_buttons",
@@ -472,6 +472,19 @@ for sprite_name, part_key in pairs({
     RS3_CONTENT_CONTAINER_12 = "rows",
     RS3_CONTEXTUAL_INPUT_BOX_3 = "rows",
     INPUT_DEFAULT = "rows",
+    RS3_CHILD_FRAME_SIDE = "docked_frames",
+    RS3_MAIN_MODAL_SIDE_TILE = "modal_frames",
+    RS3_MODAL_WINDOW_1_SIDE_TILE = "modal_frames",
+    RS3_MAIN_MODAL_HEADER_TILE = "modal_title_bars",
+    RS3_HUD_WINDOW_COMPACT_SIDE_TILE = "hud_frames",
+    RS3_HUD_WINDOW_CONTENT_TILE = "backgrounds",
+    RS3_CONTENT_FRAME_4 = "backgrounds",
+    RS3_PARENT_CONTENT_TAB_FRAME_3 = "content_frames",
+    RS3_ICON_SLOT_40PX_0 = "frames",
+    RS3_BTN_MAIN_POSITIVE_MOBILE_3 = "accept_buttons",
+    RS3_BTN_MAIN_NEGATIVE_0 = "decline_buttons",
+    BUTTON_CORNERED_NEGATIVE = "decline_buttons",
+    RS3_BTN_MAIN_NEUTRAL_0 = "buttons",
 }) do
     assert(sprite_groups.colour_part_of(sprite_name) == part_key, sprite_name .. " belongs to " .. part_key .. ", not " .. sprite_groups.colour_part_of(sprite_name))
 end
@@ -482,10 +495,28 @@ for sprite_name, image_name in pairs(sprite_groups.image_names) do
 end
 assert(sprite_groups.group_of("RS3_CHILD_SCROLL_BAR_VERT_BTN") == "sliders_and_scrollbars", "docked windows' scrollbars are scrollbars, not window frames")
 assert(sprite_groups.group_of("RS3_CHILD_FRAME_SIDE") == "docked_windows" and sprite_groups.group_of("RS3_CHILD_TAB_SELECTED") == "tabs", "and the groups before them are as they were")
+-- A part under another takes that one's colour unless it has its own.
+local parented = { tint = 0x111111, own_part_tints = { frames = 0x222222, hud_frames = 0x333333 } }
+assert(colour_scheme.sprite_tint(parented, "RS3_PARENT_FRAME_SIDE_TILE", "big_frames") == 0x222222, "a part without its own colour has its parent's")
+assert(colour_scheme.sprite_tint(parented, "RS3_HUD_WINDOW_SIDE_TILE", "hud_frames") == 0x333333, "one with its own has that")
+assert(colour_scheme.sprite_tint({ tint = 0x111111 }, "RS3_PARENT_FRAME_SIDE_TILE", "big_frames") == 0x111111, "and without either, the scheme's")
+assert(colour_scheme.part_tint({ tint = 1, part_tints = { tabs = 2 } }, "bank_tabs") == 2, "a scheme's colour for the parent counts too")
+for _, part in ipairs(sprite_groups.colour_parts) do
+    local parent = part.parent and sprite_groups.colour_part(part.parent)
+    assert(part.parent == nil or (parent and parent.parent == nil), part.key .. "'s parent is a part without a parent")
+end
+
+-- Accept and decline buttons stay green and red unless the player gives them a colour.
+assert(colour_scheme.sprite_tint({ tint = 0x111111, part_tints = { accept_buttons = 2 } }, "RS3_BTN_MAIN_POSITIVE_0", "accept_buttons") == nil, "not the scheme's colour")
+assert(colour_scheme.sprite_tint({ tint = 1, own_part_tints = { buttons = 2 } }, "RS3_BTN_MAIN_NEGATIVE_0", "decline_buttons") == nil, "nor the other buttons'")
+assert(colour_scheme.sprite_tint({ tint = 1, own_part_tints = { accept_buttons = 3 } }, "RS3_BTN_MAIN_POSITIVE_0", "accept_buttons") == 3, "but their own")
+assert(colour_scheme.sprite_tint({ tint = 1, own_part_tints = { buttons = 2 } }, "RS3_BTN_MAIN_NEUTRAL_0", "buttons") == 2, "other buttons have the buttons' colour")
+
 local part_labels = {}
 for _, part in ipairs(sprite_groups.colour_parts) do
-    assert(part_labels[part.label] == nil, part.label .. " is the name of one part only")
-    part_labels[part.label] = true
+    local full_label = (part.parent and sprite_groups.colour_part(part.parent).label .. ": " or "") .. part.label
+    assert(part_labels[full_label] == nil, full_label .. " is the name of one part only")
+    part_labels[full_label] = true
 end
 
 -- The player's own text colours: off until one is picked.

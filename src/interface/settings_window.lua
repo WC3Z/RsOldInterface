@@ -238,7 +238,7 @@ end
 local function add_part_colour_choices(page)
     page:AddTitle("Your own colours")
     page:AddText(
-        "Give a part of the interface a colour of your own. The premade schemes share these; each of your own schemes keeps its own. A part with no value has the scheme's; clear a value and press Enter to go back to it."
+        "Give a part of the interface a colour of your own. The premade schemes share these; each of your own schemes keeps its own. A part with no value has the scheme's; clear a value and press Enter to go back to it. A part marked - has the colour of the one above it unless it has its own, and accept and decline buttons stay green and red unless they have their own."
     )
 
     -- What a part's picker starts from while it has the scheme's colour.
@@ -246,10 +246,12 @@ local function add_part_colour_choices(page)
     ---@type table<string, ColourChoice>
     local choices = {}
     for _, part in ipairs(sprite_groups.colour_parts) do
+        -- A part under another starts from that one's colour, if it has one.
+        local parent_rgb = part.parent and settings.part_tint(part.parent)
         choices[part.key] = add_colour_choice(page, {
-            label = part.label,
+            label = part.parent and "- " .. part.label or part.label,
             rgb = settings.part_tint(part.key),
-            unset_rgb = scheme_rgb,
+            unset_rgb = parent_rgb or scheme_rgb,
             on_chosen = function (rgb)
                 settings.set_part_tint(part.key, rgb)
                 setting_changed()
