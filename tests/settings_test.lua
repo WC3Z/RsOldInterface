@@ -61,7 +61,14 @@ local function fake_page(record)
             record.fields[#record.fields + 1] = field
             return field
         end,
-        AddSimpleButton = function (_, label, action) record.buttons[label] = action end,
+        AddSimpleButton = function (_, label, action, options)
+            local button = { options = options or {} }
+            button.disabled = button.options.disabled == true
+            button.SetDisabled = function (self, disabled) self.disabled = disabled end
+            record.buttons[label] = action
+            record.button_states[label] = button
+            return button
+        end,
         Destroy = function () record.destroyed = true end,
     }
     page.AddTabs = function (_, labels, options)
@@ -105,12 +112,12 @@ prettyui = {
     end },
     CheckboxButton = { getSize = function () return 200, 100 end },
     SimpleView = { new = function ()
-        content = { pickers = {}, fields = {}, buttons = {} }
+        content = { pickers = {}, fields = {}, buttons = {}, button_states = {} }
         return fake_page(content)
     end },
     Window = { new = function (_, options)
         builds = builds + 1
-        built = { pickers = {}, fields = {}, buttons = {}, options = options }
+        built = { pickers = {}, fields = {}, buttons = {}, button_states = {}, options = options }
         local window = fake_page(built)
         window.root = { x = options.x or 100, y = options.y or 50, width = options.width, height = options.height }
         window.SetSize = function () end
@@ -274,7 +281,9 @@ local function pick_custom()
     update_handler()
 end
 pick_custom()
-assert(#built.saved_dropdown.entries == 1 and built.saved_dropdown.entries[1].label == "My scheme", "the first is made from the custom scheme's colour")
+assert(#built.saved_dropdown.entries == 1 and built.saved_dropdown.entries[1].label == "My scheme (unsaved)", "the first is made from the custom scheme's colour, the changes since not saved")
+built.buttons["Save changes"]()
+update_handler()
 local my_scheme_tint = settings.tint()
 
 -- A premade scheme, with the player's colours, is saved under a name and picked.
@@ -303,6 +312,7 @@ settings.set_custom_tint(0x203040)
 assert(settings.colours().image_set == nil and settings.colours().tint == 0x203040, "a colour of its own replaces them")
 settings.set_custom_tint(nil)
 assert(settings.colours().image_set == "darkscape", "and clearing it brings them back")
+assert(not settings.has_unsaved_changes(), "with nothing to save, as that's how it's saved")
 
 -- Switching between them.
 update_handler()
@@ -342,6 +352,49 @@ built.buttons["Delete"]()
 dialog:press("Delete")
 update_handler()
 assert(#saved_schemes.all() == 3 and built.saved_dropdown.entries[built.saved_dropdown.selectedID].label == "My scheme", "deleting it picks the first")
+
+-- Changes to a saved scheme are drawn straight away, but kept only once they're saved.
+local function saved_scheme_entry()
+    return built.saved_dropdown.entries[built.saved_dropdown.selectedID].label
+end
+settings.save_changes()
+update_handler()
+local save_button, revert_button = built.button_states["Save changes"], built.button_states["Revert"]
+assert(save_button.disabled and revert_button.disabled, "nothing to save or revert to start with")
+local saved_tint = settings.tint()
+local main_choice_field = built.fields[1]
+main_choice_field.options.onSubmit(main_choice_field, "#ABCDEF")
+assert(settings.tint() == 0xABCDEF, "a change is drawn")
+assert(not save_button.disabled and not revert_button.disabled, "and can be saved or reverted")
+local scheme_tabs_field = built.fields[1 + tabs_index]
+scheme_tabs_field.options.onSubmit(scheme_tabs_field, "#123123")
+built.buttons["Use the scheme's colours for all parts"]()
+assert(next(settings.colours().own_part_tints) == nil, "even giving every part the scheme's colour")
+built.buttons["Revert"]()
+update_handler()
+assert(settings.tint() == saved_tint and built.fields[1].options.text == string.format("#%06X", saved_tint), "reverting goes back to the saved colours")
+assert(settings.colours().own_part_tints.tabs == 0x445566, "its parts' too")
+assert(not settings.has_unsaved_changes() and built.button_states["Save changes"].disabled, "with nothing left to save")
+
+built.fields[1].options.onSubmit(built.fields[1], "#ABCDEF")
+update_handler()
+assert(saved_scheme_entry():find("%(unsaved%)$"), "a scheme with unsaved changes is marked")
+local unsaved_name = saved_schemes.selected().name
+built.saved_dropdown.onChange(nil, 2)
+update_handler()
+built.saved_dropdown.onChange(nil, 1)
+update_handler()
+assert(saved_schemes.selected().name == unsaved_name and settings.tint() == 0xABCDEF, "and keeps them while another is picked")
+built.buttons["Save changes"]()
+update_handler()
+assert(settings.tint() == 0xABCDEF and not settings.has_unsaved_changes(), "saving keeps them")
+assert(not saved_scheme_entry():find("unsaved") and saved_schemes.selected().tint == 0xABCDEF, "in the scheme itself")
+built.fields[1].options.onSubmit(built.fields[1], "")
+built.buttons["Save changes"]()
+assert(saved_schemes.selected().tint == nil, "taking its colour away can be saved too")
+settings.set_custom_tint(0xABCDEF)
+settings.save_changes()
+update_handler()
 
 -- A dialog closes with the window.
 built.buttons["Rename"]()

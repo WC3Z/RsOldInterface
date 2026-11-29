@@ -16,6 +16,56 @@ saved_schemes.longest_name = 24
 ---@field own_text_colours boolean Whether its text colours are used.
 ---@field heading_text integer
 ---@field body_text integer
+---@field draft SchemeLook? Changes made since it was last saved, which are drawn but can still be reverted.
+
+-- What a scheme is drawn as, without its name.
+---@class SchemeLook
+---@field base string
+---@field tint integer?
+---@field part_tints table<string, integer>
+---@field own_text_colours boolean
+---@field heading_text integer
+---@field body_text integer
+
+-- Whether two schemes are drawn the same.
+---@param look SchemeLook
+---@param other SchemeLook
+---@return boolean
+function saved_schemes.same_look(look, other)
+    if look.base ~= other.base or look.tint ~= other.tint or look.own_text_colours ~= other.own_text_colours
+        or look.heading_text ~= other.heading_text or look.body_text ~= other.body_text then
+        return false
+    end
+    for part_key, rgb in pairs(look.part_tints) do
+        if other.part_tints[part_key] ~= rgb then
+            return false
+        end
+    end
+    for part_key in pairs(other.part_tints) do
+        if look.part_tints[part_key] == nil then
+            return false
+        end
+    end
+    return true
+end
+
+-- A copy of what a scheme is drawn as, to change without changing the scheme.
+---@param look SchemeLook
+---@return SchemeLook
+function saved_schemes.copy_look(look)
+    local part_tints = {}
+    for part_key, rgb in pairs(look.part_tints) do
+        part_tints[part_key] = rgb
+    end
+    return {
+        base = look.base,
+        tint = look.tint,
+        part_tints = part_tints,
+        own_text_colours = look.own_text_colours,
+        heading_text = look.heading_text,
+        body_text = look.body_text,
+    }
+end
 
 ---@return SavedScheme[]
 function saved_schemes.all()
@@ -26,6 +76,9 @@ function saved_schemes.all()
     for _, scheme in ipairs(schemes) do
         -- An empty table may not be saved as one.
         scheme.part_tints = scheme.part_tints or {}
+        if scheme.draft then
+            scheme.draft.part_tints = scheme.draft.part_tints or {}
+        end
     end
     return schemes
 end

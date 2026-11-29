@@ -34,6 +34,9 @@ local open_tab = 1
 -- Called after a setting changed (see settings_window.start).
 ---@type fun()
 local on_change = function () end
+-- The custom scheme's Save changes and Revert buttons, while the page shows them.
+---@type { save: table, revert: table }?
+local save_buttons = nil
 -- Whether the window is to be built again before the next update (see build_again_soon).
 local builds_again = false
 -- Whether the window has been opened, which is when it starts listening for the Escape key.
@@ -150,6 +153,20 @@ local function add_colour_choice(page, options)
     return { show = show }
 end
 
+-- Lets the Save changes and Revert buttons be pressed only while there's something to save.
+local function update_save_buttons()
+    if save_buttons then
+        local has_unsaved_changes = settings.has_unsaved_changes()
+        save_buttons.save:SetDisabled(not has_unsaved_changes)
+        save_buttons.revert:SetDisabled(not has_unsaved_changes)
+    end
+end
+
+local function setting_changed()
+    on_change()
+    update_save_buttons()
+end
+
 -- Builds the window again before the next update, on the tab it's on. Not right away: this is
 -- called from the window's own controls, which building it again destroys.
 local function build_again_soon()
@@ -174,7 +191,7 @@ local function add_look_options(page)
         width = (prettyui.CheckboxButton.getSize(items)),
         onChange = function (_, _, option_key, selected)
             settings.set_on(option_key, selected)
-            on_change()
+            setting_changed()
         end
     })
 
@@ -197,7 +214,7 @@ local function add_look_options(page)
         width = (prettyui.CheckboxButton.getSize(window_look_items)),
         onChange = function (_, _, key, selected)
             set_window_look[key](selected)
-            on_change()
+            setting_changed()
         end
     })
 end
@@ -233,11 +250,11 @@ local function add_part_colour_choices(page)
             unset_rgb = scheme_rgb,
             on_chosen = function (rgb)
                 settings.set_part_tint(part.key, rgb)
-                on_change()
+                setting_changed()
             end,
             on_unset = function ()
                 settings.set_part_tint(part.key, nil)
-                on_change()
+                setting_changed()
             end
         })
     end
@@ -247,7 +264,7 @@ local function add_part_colour_choices(page)
             settings.set_part_tint(part.key, nil)
             choices[part.key].show(nil)
         end
-        on_change()
+        setting_changed()
     end)
 end
 
@@ -305,7 +322,7 @@ local function ask_to_delete(name)
             confirmVariant = "negative",
             onConfirm = function ()
                 saved_schemes.delete(name)
-                on_change()
+                setting_changed()
                 build_again_soon()
             end,
         })
@@ -324,7 +341,8 @@ local function add_saved_scheme_choice(page)
     local entries = {}
     local selected_id = 1
     for index, scheme in ipairs(schemes) do
-        entries[index] = { label = scheme.name, id = index }
+        local label = scheme.draft and scheme.name .. " (unsaved)" or scheme.name
+        entries[index] = { label = label, id = index }
         if scheme.name == selected_name then
             selected_id = index
         end
@@ -341,10 +359,25 @@ local function add_saved_scheme_choice(page)
                 return
             end
             saved_schemes.select(scheme.name)
-            on_change()
+            setting_changed()
             build_again_soon()
         end,
     })
+
+    -- Changes are drawn straight away, but only kept in the scheme once they're saved.
+    local has_unsaved_changes = settings.has_unsaved_changes()
+    save_buttons = {
+        save = page:AddSimpleButton("Save changes", function ()
+            settings.save_changes()
+            -- The dropdown no longer marks it unsaved.
+            build_again_soon()
+        end, { disabled = not has_unsaved_changes }),
+        revert = page:AddSimpleButton("Revert", function ()
+            settings.revert_changes()
+            setting_changed()
+            build_again_soon()
+        end, { inline = true, disabled = not has_unsaved_changes }),
+    }
 
     add_colour_choice(page, {
         label = "Its colour",
@@ -352,12 +385,12 @@ local function add_saved_scheme_choice(page)
         unset_rgb = settings.custom_base_tint(),
         on_chosen = function (rgb)
             settings.set_custom_tint(rgb)
-            on_change()
+            setting_changed()
             build_again_soon()
         end,
         on_unset = function ()
             settings.set_custom_tint(nil)
-            on_change()
+            setting_changed()
             build_again_soon()
         end,
     })
@@ -365,7 +398,7 @@ local function add_saved_scheme_choice(page)
     page:AddSimpleButton("New", function ()
         ask_for_name("New custom scheme", selected_name, function (name)
             settings.save_look_as(name)
-            on_change()
+            setting_changed()
             build_again_soon()
         end)
     end)
@@ -382,6 +415,7 @@ end
 
 ---@param page table A tab's page.
 local function add_colour_scheme_choice(page)
+    save_buttons = nil
     page:AddTitle("Colour scheme")
     page:AddText("Classic blue and DarkScape use their own art. The others are one colour. Custom has schemes of your own.")
 
@@ -401,7 +435,7 @@ local function add_colour_scheme_choice(page)
                 return
             end
             settings.set_colour_scheme(scheme.key)
-            on_change()
+            setting_changed()
             -- What the page shows goes with the scheme: the custom one's colour to pick, and the
             -- colour the parts' pickers start from.
             build_again_soon()
@@ -412,7 +446,7 @@ local function add_colour_scheme_choice(page)
             local scheme_label = colour_scheme.all[scheme_index(settings.colour_scheme())].label
             ask_for_name("Save as a custom scheme", scheme_label, function (name)
                 settings.save_look_as(name)
-                on_change()
+                setting_changed()
                 build_again_soon()
             end)
         end)
@@ -465,7 +499,7 @@ local function add_text_colour_choice(page)
         on_chosen = function (rgb)
             settings.set_heading_text(rgb)
             settings.set_own_text_colours(true)
-            on_change()
+            setting_changed()
         end
     })
     local body_choice = add_colour_choice(page, {
@@ -474,7 +508,7 @@ local function add_text_colour_choice(page)
         on_chosen = function (rgb)
             settings.set_body_text(rgb)
             settings.set_own_text_colours(true)
-            on_change()
+            setting_changed()
         end
     })
     page:AddSimpleButton("Use the scheme's text colours", function ()
@@ -483,7 +517,7 @@ local function add_text_colour_choice(page)
         settings.set_body_text(colour_scheme.default_body_text)
         heading_choice.show(colour_scheme.default_heading_text)
         body_choice.show(colour_scheme.default_body_text)
-        on_change()
+        setting_changed()
     end)
 end
 
@@ -568,6 +602,7 @@ end
 function settings_window.close()
     builds_again = false
     close_dialog()
+    save_buttons = nil
     if window then
         save_bounds(window)
         window:Destroy()

@@ -152,14 +152,14 @@ local function custom_scheme()
 end
 
 -- What the chosen scheme is drawn as: a premade one with the player's colours over it, or the
--- saved scheme the custom one has picked.
----@return SavedScheme
+-- saved scheme the custom one has picked, with its unsaved changes.
+---@return SchemeLook
 local function chosen_look()
     if is_custom() then
-        return custom_scheme()
+        local scheme = custom_scheme()
+        return scheme.draft or scheme
     end
     return {
-        name = settings.colour_scheme(),
         base = settings.colour_scheme(),
         part_tints = premade_part_tints(),
         own_text_colours = PersistentDB:GetBool(own_text_colours_key) == true,
@@ -168,17 +168,54 @@ local function chosen_look()
     }
 end
 
--- Changes the custom scheme's saved scheme, making it first if there's none yet.
----@param change fun(scheme: SavedScheme)
+-- Changes the custom scheme's saved scheme without saving it: the change is drawn, and kept, until
+-- it's saved or reverted.
+---@param change fun(look: SchemeLook)
 local function change_custom_scheme(change)
     custom_scheme()
-    saved_schemes.change_selected(change)
+    saved_schemes.change_selected(function (scheme)
+        scheme.draft = scheme.draft or saved_schemes.copy_look(scheme)
+        change(scheme.draft)
+        -- Changed back to how it's saved: nothing to save.
+        if saved_schemes.same_look(scheme.draft, scheme) then
+            scheme.draft = nil
+        end
+    end)
+end
+
+-- Whether the custom scheme's saved scheme has changes that aren't saved.
+---@return boolean
+function settings.has_unsaved_changes()
+    return is_custom() and custom_scheme().draft ~= nil
+end
+
+-- Saves the changes to the custom scheme's saved scheme.
+function settings.save_changes()
+    saved_schemes.change_selected(function (scheme)
+        local draft = scheme.draft
+        if draft == nil then
+            return
+        end
+        scheme.base = draft.base
+        scheme.tint = draft.tint
+        scheme.part_tints = draft.part_tints
+        scheme.own_text_colours = draft.own_text_colours
+        scheme.heading_text = draft.heading_text
+        scheme.body_text = draft.body_text
+        scheme.draft = nil
+    end)
+end
+
+-- Goes back to the custom scheme's saved scheme as it was last saved.
+function settings.revert_changes()
+    saved_schemes.change_selected(function (scheme) scheme.draft = nil end)
 end
 
 -- The custom scheme's own colour, 0xRRGGBB, or nil while it's drawn as the scheme it started from.
 ---@return integer?
 function settings.custom_tint()
-    return custom_scheme().tint
+    local scheme = custom_scheme()
+    return (scheme.draft or scheme).tint
 end
 
 -- The colour the custom scheme is drawn as without its own: the one of the scheme it started from.
@@ -189,7 +226,7 @@ end
 
 ---@param rgb integer? Nil for the look of the scheme it started from again.
 function settings.set_custom_tint(rgb)
-    change_custom_scheme(function (scheme) scheme.tint = rgb end)
+    change_custom_scheme(function (look) look.tint = rgb end)
 end
 
 ---@return boolean # Whether the player's own text colours are used.
@@ -200,7 +237,7 @@ end
 ---@param on boolean
 function settings.set_own_text_colours(on)
     if is_custom() then
-        change_custom_scheme(function (scheme) scheme.own_text_colours = on end)
+        change_custom_scheme(function (look) look.own_text_colours = on end)
     else
         PersistentDB:SetBool(own_text_colours_key, on)
     end
@@ -214,7 +251,7 @@ end
 ---@param rgb integer
 function settings.set_heading_text(rgb)
     if is_custom() then
-        change_custom_scheme(function (scheme) scheme.heading_text = rgb end)
+        change_custom_scheme(function (look) look.heading_text = rgb end)
     else
         save_colour(heading_text_key, rgb)
     end
@@ -228,7 +265,7 @@ end
 ---@param rgb integer
 function settings.set_body_text(rgb)
     if is_custom() then
-        change_custom_scheme(function (scheme) scheme.body_text = rgb end)
+        change_custom_scheme(function (look) look.body_text = rgb end)
     else
         save_colour(body_text_key, rgb)
     end
@@ -253,7 +290,7 @@ end
 ---@param rgb integer? Nil for the scheme's colour again.
 function settings.set_part_tint(part_key, rgb)
     if is_custom() then
-        change_custom_scheme(function (scheme) scheme.part_tints[part_key] = rgb end)
+        change_custom_scheme(function (look) look.part_tints[part_key] = rgb end)
     else
         PersistentDB:SetString(part_tint_key(part_key), rgb and string.format("%06X", rgb) or "")
     end
@@ -263,20 +300,10 @@ end
 ---@param name string
 ---@return string # The name it was saved with: another scheme may have had it already.
 function settings.save_look_as(name)
-    local look = chosen_look()
-    local part_tints = {}
-    for part_key, rgb in pairs(look.part_tints) do
-        part_tints[part_key] = rgb
-    end
-    local saved_name = saved_schemes.add({
-        name = name,
-        base = look.base,
-        tint = look.tint,
-        part_tints = part_tints,
-        own_text_colours = look.own_text_colours,
-        heading_text = look.heading_text,
-        body_text = look.body_text,
-    })
+    local scheme = saved_schemes.copy_look(chosen_look())
+    ---@cast scheme SavedScheme
+    scheme.name = name
+    local saved_name = saved_schemes.add(scheme)
     settings.set_colour_scheme(colour_scheme.custom_key)
     return saved_name
 end
