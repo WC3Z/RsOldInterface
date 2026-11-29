@@ -23,6 +23,9 @@ local hex_field_width = 110
 local window = nil
 ---@type table?
 local tabs = nil
+---@type table?
+local import_dialog = nil
+
 -- The tab that's open, also the next time the window opens.
 local open_tab = 1
 -- Called after a setting changed (see settings_window.start).
@@ -54,6 +57,12 @@ local function typed_colour(text)
     return digits and tonumber(digits, 16) or nil
 end
 
+-- The main game screen, so the window can be moved anywhere over the game.
+---@return ui.Component?
+local function game_area()
+    return ui.Interfaces:GetComponent(id.Component.TOPLEVEL_V2__GAME_AREA)
+end
+
 -- A colour the player chooses with a picker, or by typing its hex value and pressing Enter: a
 -- row with a label, the picker and the value. A colour that can be left unset shows no value
 -- then, and the picker a colour to start from.
@@ -61,13 +70,13 @@ end
 ---@field show fun(rgb: integer?) Shows a colour (or none, for one that's unset) without it counting as chosen.
 
 ---@class ColourChoiceOptions
----@field label string
----@field rgb integer? The colour to start with, or nil for one that's unset.
----@field unset_rgb integer? What the picker shows while the colour is unset. With it, clearing the value unsets the colour.
+---@field label     string
+---@field rgb       integer?          The colour to start with, or nil for one that's unset.
+---@field unset_rgb integer?          What the picker shows while the colour is unset. With it, clearing the value unsets the colour.
 ---@field on_chosen fun(rgb: integer)
----@field on_unset fun()? Called when the value is cleared.
+---@field on_unset  fun()?            Called when the value is cleared.
 
----@param page table A tab's page.
+---@param page    table               A tab's page.
 ---@param options ColourChoiceOptions
 ---@return ColourChoice
 local function add_colour_choice(page, options)
@@ -93,7 +102,7 @@ local function add_colour_choice(page, options)
         onChange = function (_, rgba)
             show(math.floor(rgba / 256))
             options.on_chosen(shown_rgb)
-        end,
+        end
     })
     hex_field = page:AddTextField({
         inline = true,
@@ -116,7 +125,7 @@ local function add_colour_choice(page, options)
             else
                 show(shown_rgb)
             end
-        end,
+        end
     })
     return { show = show }
 end
@@ -138,7 +147,7 @@ local function add_look_options(page)
             text = option.label,
             value = option.key,
             selected = settings.is_on(option.key),
-            tooltip = option.tooltip,
+            tooltip = option.tooltip
         }
     end
     page:AddCheckboxButton(items, {
@@ -146,7 +155,7 @@ local function add_look_options(page)
         onChange = function (_, _, option_key, selected)
             settings.set_on(option_key, selected)
             on_change()
-        end,
+        end
     })
 
     local window_look_items = {
@@ -154,14 +163,14 @@ local function add_look_options(page)
             text = "Textured panels",
             value = "textured_panels",
             selected = settings.has_textured_panels(),
-            tooltip = "The Bank's item area and panels like it show the window's texture, as before 2019. Off: the plain blue they had from 2019 to 2026",
+            tooltip = "The Bank's item area and panels like it show the window's texture, as before 2019. Off: the plain blue they had from 2019 to 2026"
         },
         {
             text = "Title plates",
             value = "title_plates",
             selected = settings.shows_title_plates(),
-            tooltip = "The red plate behind the title of big windows like Settings",
-        },
+            tooltip = "The red plate behind the title of big windows like Settings"
+        }
     }
     local set_window_look = { textured_panels = settings.set_textured_panels, title_plates = settings.set_title_plates }
     page:AddCheckboxButton(window_look_items, {
@@ -169,7 +178,7 @@ local function add_look_options(page)
         onChange = function (_, _, key, selected)
             set_window_look[key](selected)
             on_change()
-        end,
+        end
     })
 end
 
@@ -189,7 +198,9 @@ end
 ---@param page table A tab's page.
 local function add_part_colour_choices(page)
     page:AddTitle("Your own colours")
-    page:AddText("Give a part of the interface a colour of your own, in any scheme. A part with no value has the scheme's; clear a value and press Enter to go back to it.")
+    page:AddText(
+        "Give a part of the interface a colour of your own, in any scheme. A part with no value has the scheme's; clear a value and press Enter to go back to it."
+    )
 
     -- What a part's picker starts from while it has the scheme's colour.
     local scheme_rgb = settings.tint() or colour_scheme.default_custom_tint
@@ -207,7 +218,7 @@ local function add_part_colour_choices(page)
             on_unset = function ()
                 settings.set_part_tint(part.key, nil)
                 on_change()
-            end,
+            end
         })
     end
 
@@ -245,7 +256,7 @@ local function add_colour_scheme_choice(page)
             -- What the page shows goes with the scheme: the custom one's colour to pick, and the
             -- colour the parts' pickers start from.
             build_again_soon()
-        end,
+        end
     })
     if settings.colour_scheme() == colour_scheme.custom_key then
         add_colour_choice(page, {
@@ -255,15 +266,48 @@ local function add_colour_scheme_choice(page)
                 settings.set_custom_tint(rgb)
                 on_change()
                 build_again_soon()
-            end,
+            end
         })
+
+        page:AddSimpleButton("Import custom scheme", function ()
+            local import_field
+            local game_area_component = game_area()
+            if game_area_component == nil then
+                return
+            end
+            import_dialog = prettyui.Dialog.new(game_area_component, {
+                title = "Import a custom scheme",
+                width = 360,
+                height = 160,
+                content = function (window)
+                    import_field = window:AddTextField({ placeholder = "Import token" })
+                end,
+                actions = {
+                    {
+                        label = "Cancel",
+                        onClick = function ()
+                            return true
+                        end
+                    },
+                    {
+                        label = "Import",
+                        onClick = function ()
+                            -- todo - import
+                            return true
+                        end
+                    }
+                }
+            })
+        end)
     end
 end
 
 ---@param page table A tab's page.
 local function add_text_colour_choice(page)
     page:AddTitle("Text colours")
-    page:AddText("Your own colours for headings and for other text, in any colour scheme. They need Text colours to be on in the Look tab.")
+    page:AddText(
+        "Your own colours for headings and for other text, in any colour scheme. They need Text colours to be on in the Look tab."
+    )
 
     local heading_choice = add_colour_choice(page, {
         label = "Headings",
@@ -272,7 +316,7 @@ local function add_text_colour_choice(page)
             settings.set_heading_text(rgb)
             settings.set_own_text_colours(true)
             on_change()
-        end,
+        end
     })
     local body_choice = add_colour_choice(page, {
         label = "Other text",
@@ -281,7 +325,7 @@ local function add_text_colour_choice(page)
             settings.set_body_text(rgb)
             settings.set_own_text_colours(true)
             on_change()
-        end,
+        end
     })
     page:AddSimpleButton("Use the scheme's text colours", function ()
         settings.set_own_text_colours(false)
@@ -291,12 +335,6 @@ local function add_text_colour_choice(page)
         body_choice.show(colour_scheme.default_body_text)
         on_change()
     end)
-end
-
--- The main game screen, so the window can be moved anywhere over the game.
----@return ui.Component?
-local function game_area()
-    return ui.Interfaces:GetComponent(id.Component.TOPLEVEL_V2__GAME_AREA)
 end
 
 ---@param closing table The prettyui window.
@@ -314,6 +352,13 @@ local function refresh_tabs_on_resize()
         if tabs then
             tabs:SetActive(tabs:GetActiveIndex(), false)
         end
+    end
+end
+
+local function close_import_dialog()
+    if import_dialog then
+        import_dialog:Destroy()
+        import_dialog = nil
     end
 end
 
@@ -344,7 +389,8 @@ function settings_window.open()
             save_bounds(closing)
             window = nil
             tabs = nil
-        end,
+            close_import_dialog()
+        end
     })
     refresh_tabs_on_resize()
     tabs = window:AddTabs(tab_labels, {
@@ -354,7 +400,7 @@ function settings_window.open()
         heightAnchor = 1.0,
         onChange = function (_, index)
             open_tab = index
-        end,
+        end
     })
     add_look_options(tabs:GetPage(1))
     add_colour_scheme_choice(tabs:GetPage(colours_tab))
@@ -365,16 +411,20 @@ function settings_window.open()
     -- without a window.
     if not listens_for_escape then
         listens_for_escape = true
-        Event.KeyDown.Subscribe(subscription_name, guard.guarded("closing the settings window", function (event)
-            if window and not event.isRepeat and event.gameKey == GameKey.ESCAPE then
-                window:Close()
-            end
-        end))
+        Event.KeyDown.Subscribe(
+            subscription_name,
+            guard.guarded("closing the settings window", function (event)
+                if window and not event.isRepeat and event.gameKey == GameKey.ESCAPE then
+                    window:Close()
+                end
+            end)
+        )
     end
 end
 
 function settings_window.close()
     builds_again = false
+    close_import_dialog()
     if window then
         save_bounds(window)
         window:Destroy()
@@ -387,12 +437,15 @@ end
 ---@param changed fun() Called after a setting changed.
 function settings_window.start(changed)
     on_change = changed
-    Event.Logic.Subscribe(subscription_name, guard.guarded("building the settings window again", function ()
-        if builds_again and window then
-            settings_window.open()
-        end
-        builds_again = false
-    end))
+    Event.Logic.Subscribe(
+        subscription_name,
+        guard.guarded("building the settings window again", function ()
+            if builds_again and window then
+                settings_window.open()
+            end
+            builds_again = false
+        end)
+    )
 end
 
 function settings_window.stop()
