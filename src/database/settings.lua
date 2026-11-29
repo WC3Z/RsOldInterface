@@ -2,11 +2,14 @@
 -- turned off, and the colour scheme is the classic one unless another is chosen.
 local colour_scheme = require("src/game/colour_scheme")
 local sprite_groups = require("src/game/sprite_groups")
+local saved_schemes = require("src/database/saved_schemes")
 
 local settings = {}
 
 local scheme_key = "colour_scheme"
-local custom_tint_key = "custom_tint"
+-- The one colour the custom scheme had before the player could save schemes of their own. It
+-- becomes the first one's.
+local old_custom_tint_key = "custom_tint"
 local own_text_colours_key = "own_text_colours"
 local heading_text_key = "heading_text"
 local body_text_key = "body_text"
@@ -106,70 +109,203 @@ local function save_colour(key, rgb)
     PersistentDB:SetString(key, string.format("%06X", rgb))
 end
 
----@return integer # The player's own colour for the custom scheme, 0xRRGGBB.
-function settings.custom_tint()
-    return saved_colour(custom_tint_key, colour_scheme.default_custom_tint)
-end
-
----@param rgb integer
-function settings.set_custom_tint(rgb)
-    save_colour(custom_tint_key, rgb)
-end
-
----@return boolean # Whether the player's own text colours are used.
-function settings.has_own_text_colours()
-    return PersistentDB:GetBool(own_text_colours_key) == true
-end
-
----@param on boolean
-function settings.set_own_text_colours(on)
-    PersistentDB:SetBool(own_text_colours_key, on)
-end
-
----@return integer
-function settings.heading_text()
-    return saved_colour(heading_text_key, colour_scheme.default_heading_text)
-end
-
----@param rgb integer
-function settings.set_heading_text(rgb)
-    save_colour(heading_text_key, rgb)
-end
-
----@return integer
-function settings.body_text()
-    return saved_colour(body_text_key, colour_scheme.default_body_text)
-end
-
----@param rgb integer
-function settings.set_body_text(rgb)
-    save_colour(body_text_key, rgb)
-end
-
--- The tint of the chosen colour scheme, or nil for the classic one.
----@return integer?
-function settings.tint()
-    return colour_scheme.tint_of(settings.colour_scheme(), settings.custom_tint())
-end
-
 ---@param part_key string A key from sprite_groups.colour_parts.
 ---@return string
 local function part_tint_key(part_key)
     return "part_tint_" .. part_key
 end
 
--- The player's own colour for a part of the interface, in any scheme, or nil while it's drawn
--- as the scheme has it.
+-- The player's own colours for the parts of the interface in the premade schemes.
+---@return table<string, integer>
+local function premade_part_tints()
+    local part_tints = {}
+    for _, part in ipairs(sprite_groups.colour_parts) do
+        part_tints[part.key] = tonumber(saved_text(part_tint_key(part.key)) or "", 16)
+    end
+    return part_tints
+end
+
+---@return boolean
+local function is_custom()
+    return settings.colour_scheme() == colour_scheme.custom_key
+end
+
+-- The saved scheme the custom scheme draws. The first is made when there's none yet: the custom
+-- scheme's colour from before, with the colours the player gave the premade schemes.
+---@return SavedScheme
+local function custom_scheme()
+    local scheme = saved_schemes.selected()
+    if scheme == nil then
+        saved_schemes.add({
+            name = "My scheme",
+            base = colour_scheme.classic_key,
+            tint = saved_colour(old_custom_tint_key, colour_scheme.default_custom_tint),
+            part_tints = premade_part_tints(),
+            own_text_colours = PersistentDB:GetBool(own_text_colours_key) == true,
+            heading_text = saved_colour(heading_text_key, colour_scheme.default_heading_text),
+            body_text = saved_colour(body_text_key, colour_scheme.default_body_text),
+        })
+        scheme = saved_schemes.selected()
+    end
+    ---@cast scheme SavedScheme
+    return scheme
+end
+
+-- What the chosen scheme is drawn as: a premade one with the player's colours over it, or the
+-- saved scheme the custom one has picked, with its unsaved changes.
+---@return SchemeLook
+local function chosen_look()
+    if is_custom() then
+        local scheme = custom_scheme()
+        return scheme.draft or scheme
+    end
+    return {
+        base = settings.colour_scheme(),
+        part_tints = premade_part_tints(),
+        own_text_colours = PersistentDB:GetBool(own_text_colours_key) == true,
+        heading_text = saved_colour(heading_text_key, colour_scheme.default_heading_text),
+        body_text = saved_colour(body_text_key, colour_scheme.default_body_text),
+    }
+end
+
+-- Changes the custom scheme's saved scheme without saving it: the change is drawn, and kept, until
+-- it's saved or reverted.
+---@param change fun(look: SchemeLook)
+local function change_custom_scheme(change)
+    custom_scheme()
+    saved_schemes.change_selected(function (scheme)
+        scheme.draft = scheme.draft or saved_schemes.copy_look(scheme)
+        change(scheme.draft)
+        -- Changed back to how it's saved: nothing to save.
+        if saved_schemes.same_look(scheme.draft, scheme) then
+            scheme.draft = nil
+        end
+    end)
+end
+
+-- Whether the custom scheme's saved scheme has changes that aren't saved.
+---@return boolean
+function settings.has_unsaved_changes()
+    return is_custom() and custom_scheme().draft ~= nil
+end
+
+-- Saves the changes to the custom scheme's saved scheme.
+function settings.save_changes()
+    saved_schemes.change_selected(function (scheme)
+        local draft = scheme.draft
+        if draft == nil then
+            return
+        end
+        scheme.base = draft.base
+        scheme.tint = draft.tint
+        scheme.part_tints = draft.part_tints
+        scheme.own_text_colours = draft.own_text_colours
+        scheme.heading_text = draft.heading_text
+        scheme.body_text = draft.body_text
+        scheme.draft = nil
+    end)
+end
+
+-- Goes back to the custom scheme's saved scheme as it was last saved.
+function settings.revert_changes()
+    saved_schemes.change_selected(function (scheme) scheme.draft = nil end)
+end
+
+-- The custom scheme's own colour, 0xRRGGBB, or nil while it's drawn as the scheme it started from.
+---@return integer?
+function settings.custom_tint()
+    local scheme = custom_scheme()
+    return (scheme.draft or scheme).tint
+end
+
+-- The colour the custom scheme is drawn as without its own: the one of the scheme it started from.
+---@return integer
+function settings.custom_base_tint()
+    return colour_scheme.tint_of(custom_scheme().base) or colour_scheme.default_custom_tint
+end
+
+---@param rgb integer? Nil for the look of the scheme it started from again.
+function settings.set_custom_tint(rgb)
+    change_custom_scheme(function (look) look.tint = rgb end)
+end
+
+---@return boolean # Whether the player's own text colours are used.
+function settings.has_own_text_colours()
+    return chosen_look().own_text_colours
+end
+
+---@param on boolean
+function settings.set_own_text_colours(on)
+    if is_custom() then
+        change_custom_scheme(function (look) look.own_text_colours = on end)
+    else
+        PersistentDB:SetBool(own_text_colours_key, on)
+    end
+end
+
+---@return integer
+function settings.heading_text()
+    return chosen_look().heading_text
+end
+
+---@param rgb integer
+function settings.set_heading_text(rgb)
+    if is_custom() then
+        change_custom_scheme(function (look) look.heading_text = rgb end)
+    else
+        save_colour(heading_text_key, rgb)
+    end
+end
+
+---@return integer
+function settings.body_text()
+    return chosen_look().body_text
+end
+
+---@param rgb integer
+function settings.set_body_text(rgb)
+    if is_custom() then
+        change_custom_scheme(function (look) look.body_text = rgb end)
+    else
+        save_colour(body_text_key, rgb)
+    end
+end
+
+-- The tint of the chosen colour scheme, or nil for the classic look.
+---@return integer?
+function settings.tint()
+    local look = chosen_look()
+    return look.tint or colour_scheme.tint_of(look.base)
+end
+
+-- The player's own colour for a part of the interface, or nil while it's drawn as the scheme has
+-- it. The premade schemes share these; each saved scheme has its own.
 ---@param part_key string
 ---@return integer?
 function settings.part_tint(part_key)
-    return tonumber(saved_text(part_tint_key(part_key)) or "", 16)
+    return chosen_look().part_tints[part_key]
 end
 
 ---@param part_key string
 ---@param rgb integer? Nil for the scheme's colour again.
 function settings.set_part_tint(part_key, rgb)
-    PersistentDB:SetString(part_tint_key(part_key), rgb and string.format("%06X", rgb) or "")
+    if is_custom() then
+        change_custom_scheme(function (look) look.part_tints[part_key] = rgb end)
+    else
+        PersistentDB:SetString(part_tint_key(part_key), rgb and string.format("%06X", rgb) or "")
+    end
+end
+
+-- Saves the look as it is now as a scheme of the player's own, and switches to it.
+---@param name string
+---@return string # The name it was saved with: another scheme may have had it already.
+function settings.save_look_as(name)
+    local scheme = saved_schemes.copy_look(chosen_look())
+    ---@cast scheme SavedScheme
+    scheme.name = name
+    local saved_name = saved_schemes.add(scheme)
+    settings.set_colour_scheme(colour_scheme.custom_key)
+    return saved_name
 end
 
 -- Where the settings window was when it was last closed, or nil before it's been closed.
@@ -202,23 +338,20 @@ function settings.set_window_bounds(x, y, width, height)
     PersistentDB:SetInt(window_height_key, math.floor(height))
 end
 
--- Everything the chosen look is drawn in.
+-- Everything the chosen look is drawn in. A saved scheme with a colour of its own is drawn in
+-- that alone, without the images and colours of the scheme it started from.
 ---@return SchemeColours
 function settings.colours()
-    local has_own_text_colours = settings.has_own_text_colours()
-    local scheme = colour_scheme.find(settings.colour_scheme()) or {}
-    local own_part_tints = {}
-    for _, part in ipairs(sprite_groups.colour_parts) do
-        own_part_tints[part.key] = settings.part_tint(part.key)
-    end
+    local look = chosen_look()
+    local base = (look.tint == nil and colour_scheme.find(look.base)) or {}
     return {
-        tint = settings.tint(),
-        part_tints = scheme.part_tints,
-        own_part_tints = own_part_tints,
-        sprite_tints = scheme.sprite_tints,
-        image_set = scheme.image_set,
-        heading_text = has_own_text_colours and settings.heading_text() or nil,
-        body_text = has_own_text_colours and settings.body_text() or nil,
+        tint = look.tint or base.tint,
+        part_tints = base.part_tints,
+        own_part_tints = look.part_tints,
+        sprite_tints = base.sprite_tints,
+        image_set = base.image_set,
+        heading_text = look.own_text_colours and look.heading_text or nil,
+        body_text = look.own_text_colours and look.body_text or nil,
     }
 end
 

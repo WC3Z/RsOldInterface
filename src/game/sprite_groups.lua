@@ -172,11 +172,15 @@ sprite_groups.options = {
 }
 
 -- The parts of the interface that can each have their own colour (see colour_scheme). A sprite
--- belongs to the first part with a matching name pattern, and to the frames if none matches.
+-- belongs to the first part with a matching name pattern, and to the frames if none matches. A
+-- part with a parent takes the parent's colour unless it has its own, so one colour still does
+-- for all of them.
 ---@class ColourPart
 ---@field key string Saved under this name.
 ---@field label string
 ---@field patterns string[]
+---@field parent string? The key of the part whose colour it takes unless it has its own.
+---@field only_own_colour boolean? Drawn in its own colours unless the player gives it one: the scheme's colour would hide what it means.
 
 sprite_groups.frames_part = "frames"
 -- Plain coloured panels, which aren't sprites, belong to this part.
@@ -186,34 +190,84 @@ sprite_groups.panels_part = "backgrounds"
 sprite_groups.colour_parts = {
     { key = sprite_groups.frames_part, label = "Window frames", patterns = {} },
     {
-        key = "title_bars",
-        label = "Title bars",
+        key = "docked_frames",
+        label = "Docked windows",
+        parent = sprite_groups.frames_part,
+        patterns = { "^RS3_CHILD_FRAME_", "^RS3_CHILD_CONTENT_CORNER_FLOURISH$" },
+    },
+    { key = "big_frames", label = "Big windows", parent = sprite_groups.frames_part, patterns = { "^RS3_PARENT_FRAME_" } },
+    {
+        key = "modal_frames",
+        label = "Bank and plugin windows",
+        parent = sprite_groups.frames_part,
         patterns = {
-            "^RS3_PARENT_BANNER_",
+            "^RS3_MAIN_MODAL_TOP_",
+            "^RS3_MAIN_MODAL_SIDE_",
+            "^RS3_MAIN_MODAL_BOTTOM_",
+            "^RS3_MODAL_WINDOW_1_SIDE_",
+            "^RS3_MODAL_WINDOW_1_BOTTOM_",
+            "^RS3_MODAL_WINDOW_1_BASIC_CORNER$",
+        },
+    },
+    {
+        key = "hud_frames",
+        label = "HUD boxes",
+        parent = sprite_groups.frames_part,
+        patterns = {
+            "^RS3_HUD_WINDOW_TOP_TILE$",
+            "^RS3_HUD_WINDOW_SIDE_TILE$",
+            "^RS3_HUD_WINDOW_BOTTOM_TILE$",
+            "^RS3_HUD_WINDOW_CORNER_",
+            "^RS3_HUD_WINDOW_COMPACT_[A-Z_]*CORNER",
+            "^RS3_HUD_WINDOW_COMPACT_[A-Z]+_TILE$",
+        },
+    },
+    {
+        -- Not the middle piece (4), which is a background.
+        key = "content_frames",
+        label = "Boxes in windows",
+        parent = sprite_groups.frames_part,
+        patterns = { "^RS3_CONTENT_FRAME_[0-35-8]$", "^RS3_PARENT_CONTENT_TAB_FRAME_[0-35-8]$" },
+    },
+    { key = "title_bars", label = "Title bars", patterns = {} },
+    {
+        key = "docked_title_bars",
+        label = "Docked windows",
+        parent = "title_bars",
+        patterns = {
             "^RS3_CHILD_[A-Z_]*HEADER_",
             "^RS3_GHOST_COMPACT_HEADER_",
-            "^RS3_MAIN_MODAL_HEADER_",
-            "^RS3_MODAL_WINDOW_1_TITLE_",
-            "^RS3_MODAL_WINDOW_1_TOP_TILE$",
-            "^RS3_MODAL_WINDOW_1_CLOSE_CORNER$",
             "^RS3_CHILD_[A-Z_]*TOP_[A-Z_]*TILE$",
             "^RS3_GHOST_COMPACT_TOP_TILE$",
         },
     },
+    { key = "big_title_bars", label = "Big windows", parent = "title_bars", patterns = { "^RS3_PARENT_BANNER_" } },
     {
-        key = "tabs",
-        label = "Tabs",
+        key = "modal_title_bars",
+        label = "Bank and plugin windows",
+        parent = "title_bars",
         patterns = {
-            "^RS3_CHILD_TAB_",
+            "^RS3_MAIN_MODAL_HEADER_",
+            "^RS3_MODAL_WINDOW_1_TITLE_",
+            "^RS3_MODAL_WINDOW_1_TOP_TILE$",
+            "^RS3_MODAL_WINDOW_1_CLOSE_CORNER$",
+        },
+    },
+    { key = "tabs", label = "Tabs", patterns = {} },
+    { key = "docked_tabs", label = "Docked windows", parent = "tabs", patterns = { "^RS3_CHILD_TAB_", "^RS3_BTN_CHILD_TAB_" } },
+    {
+        key = "big_tabs",
+        label = "Big windows",
+        parent = "tabs",
+        patterns = {
             "^RS3_PARENT_TAB_",
             "^RS3_PARENT_CONTENT_TILEABLE_TAB_%d+$",
-            "^BANK_TABS_",
-            "^RS3_BTN_CHILD_TAB_",
             "^RS3_PARENT_SIDE_TAB_UNSELECTED",
             "^RS3_PARENT_SIDE_TAB_CURRENT$",
             "^BUTTON_SIDE_TAB_",
         },
     },
+    { key = "bank_tabs", label = "Bank", parent = "tabs", patterns = { "^BANK_TABS_" } },
     {
         key = sprite_groups.panels_part,
         label = "Backgrounds",
@@ -246,11 +300,35 @@ sprite_groups.colour_parts = {
             "^RS3_CHILD_CLOSE_BUTTON_",
         },
     },
+    -- Before the buttons too. Green and red unless the player picks a colour, like the Trade
+    -- window's Accept and Decline.
+    {
+        key = "accept_buttons",
+        label = "Accept buttons",
+        only_own_colour = true,
+        patterns = { "^RS3_BTN_MAIN_POSITIVE", "^BUTTON_CORNERED_POSITIVE" },
+    },
+    {
+        key = "decline_buttons",
+        label = "Decline buttons",
+        only_own_colour = true,
+        patterns = { "^RS3_BTN_MAIN_NEGATIVE", "^BUTTON_CORNERED_NEGATIVE" },
+    },
     { key = "buttons", label = "Buttons", patterns = { "^RS3_BTN_", "^RS3_BUTTON_", "^BUTTON_", "^STATS_BACKGROUND_BUTTON_", "^AIF_RING_BTN_1_%d$" } },
 }
 
--- Sprites that keep their own colours in every colour scheme: a small picture in several colours,
--- like the red and yellow X of a window's close button, is a blob in one.
+---@type table<string, ColourPart>
+local colour_parts_by_key = {}
+for _, part in ipairs(sprite_groups.colour_parts) do
+    colour_parts_by_key[part.key] = part
+end
+
+---@param part_key string
+---@return ColourPart?
+function sprite_groups.colour_part(part_key)
+    return colour_parts_by_key[part_key]
+end
+
 local own_colour_patterns = { "^RS3_BTN_MODAL_WINDOW_1_CLOSE_" }
 
 ---@param sprite_name string

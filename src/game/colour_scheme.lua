@@ -5,6 +5,8 @@
 --
 -- A grey copy keeps each pixel's brightness (its strongest colour channel), and plain colours are
 -- changed the same way here, so panels match the frames around them.
+local sprite_groups = require("src/game/sprite_groups")
+
 local colour_scheme = {}
 
 ---@class ColourScheme
@@ -106,14 +108,10 @@ local function colour(red, green, blue)
     return (rounded(red) << red_shift) | (rounded(green) << green_shift) | rounded(blue)
 end
 
--- The tint to draw a scheme with, or nil for the classic scheme (and unknown ones).
+-- The tint to draw a premade scheme with, or nil for the classic scheme (and unknown ones).
 ---@param key string?
----@param custom_tint integer? The player's own colour, for the custom scheme.
 ---@return integer?
-function colour_scheme.tint_of(key, custom_tint)
-    if key == colour_scheme.custom_key then
-        return custom_tint or colour_scheme.default_custom_tint
-    end
+function colour_scheme.tint_of(key)
     for _, scheme in ipairs(colour_scheme.all) do
         if scheme.key == key then
             return scheme.tint
@@ -122,23 +120,39 @@ function colour_scheme.tint_of(key, custom_tint)
     return nil
 end
 
--- The player's own tint for a part of the interface, if they chose one.
+-- A tint for a part from a table of them by part key: the part's own, else its parent part's.
+---@param tints table<string, integer>?
+---@param part_key string A key from sprite_groups.colour_parts.
+---@return integer?
+local function tint_of_part(tints, part_key)
+    if tints == nil then
+        return nil
+    end
+    local part = sprite_groups.colour_part(part_key)
+    return tints[part_key] or (part and part.parent and tints[part.parent]) or nil
+end
+
+-- The player's own tint for a part of the interface, if they chose one for it or its parent.
 ---@param colours SchemeColours
 ---@param part_key string A key from sprite_groups.colour_parts.
 ---@return integer?
 function colour_scheme.own_part_tint(colours, part_key)
-    return colours.own_part_tints and colours.own_part_tints[part_key] or nil
+    return tint_of_part(colours.own_part_tints, part_key)
 end
 
 -- The tint to draw a part of the interface with, or nil to draw it as it was: the player's own,
--- else the scheme's for the part, else the scheme's.
+-- else the scheme's for the part, else the scheme's. A part that keeps its own colours only has
+-- the player's.
 ---@param colours SchemeColours
 ---@param part_key string A key from sprite_groups.colour_parts.
 ---@return integer?
 function colour_scheme.part_tint(colours, part_key)
-    return colour_scheme.own_part_tint(colours, part_key)
-        or colours.part_tints and colours.part_tints[part_key]
-        or colours.tint
+    local own_tint = colour_scheme.own_part_tint(colours, part_key)
+    local part = sprite_groups.colour_part(part_key)
+    if own_tint or (part and part.only_own_colour) then
+        return own_tint
+    end
+    return tint_of_part(colours.part_tints, part_key) or colours.tint
 end
 
 ---@param key string?
@@ -160,7 +174,8 @@ end
 ---@return integer?
 function colour_scheme.sprite_tint(colours, sprite_name, part_key)
     local own_tint = colour_scheme.own_part_tint(colours, part_key)
-    if own_tint then
+    local part = sprite_groups.colour_part(part_key)
+    if own_tint or (part and part.only_own_colour) then
         return own_tint
     end
     for _, sprite_tint in ipairs(colours.sprite_tints or {}) do
