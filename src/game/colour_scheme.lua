@@ -106,14 +106,10 @@ local function colour(red, green, blue)
     return (rounded(red) << red_shift) | (rounded(green) << green_shift) | rounded(blue)
 end
 
--- The tint to draw a scheme with, or nil for the classic scheme (and unknown ones).
+-- The tint to draw a premade scheme with, or nil for the classic scheme (and unknown ones).
 ---@param key string?
----@param custom_tint integer? The player's own colour, for the custom scheme.
 ---@return integer?
-function colour_scheme.tint_of(key, custom_tint)
-    if key == colour_scheme.custom_key then
-        return custom_tint or colour_scheme.default_custom_tint
-    end
+function colour_scheme.tint_of(key)
     for _, scheme in ipairs(colour_scheme.all) do
         if scheme.key == key then
             return scheme.tint

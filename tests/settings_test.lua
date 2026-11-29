@@ -3,10 +3,19 @@ package.path = "./?.lua;" .. package.path
 local stored = { option_backgrounds = false }
 local function get(_, key) return stored[key] end
 local function set(_, key, value) stored[key] = value; return true end
+-- Structured data is saved as a copy, as the game serialises it.
+local function copied(value)
+    if type(value) ~= "table" then return value end
+    local copy = {}
+    for key, item in pairs(value) do copy[key] = copied(item) end
+    return copy
+end
 PersistentDB = {
     GetBool = get, SetBool = set, GetInt = get, SetInt = set,
     GetString = function (_, key) return stored[key] or "" end,
     SetString = set,
+    GetStructuredData = function (_, key) return copied(stored[key]) end,
+    SetStructuredData = function (_, key, value) stored[key] = copied(value); return true end,
 }
 local handlers = {}
 Event = {}
@@ -36,8 +45,10 @@ local function fake_page(record)
             local name = record.checkboxes == nil and "checkboxes" or "panel_checkbox"
             record[name] = { items = items, options = options }
         end,
+        -- The scheme's dropdown, then in the custom scheme the one of the player's own schemes.
         AddComboBox = function (_, options)
-            record.dropdown = options
+            local name = record.dropdown == nil and "dropdown" or "saved_dropdown"
+            record[name] = options
             return {}
         end,
         AddColourPicker = function (_, options)
@@ -61,7 +72,37 @@ local function fake_page(record)
     end
     return page
 end
+-- The small window last opened over the game.
+local dialog
+local function fake_dialog(options)
+    dialog = { options = options, Destroy = function (self) self.destroyed = true end }
+    local field
+    if options.content then
+        options.content({ AddTextField = function (_, field_options)
+            field = { options = field_options, text = field_options.text or "" }
+            field.GetText = function (self) return self.text end
+            return field
+        end })
+    end
+    dialog.field = field
+    -- Presses one of its buttons by label; it closes when the button says so.
+    dialog.press = function (self, label)
+        for _, action in ipairs(options.actions or {}) do
+            if action.label == label and action.onClick() == true then
+                self.destroyed = true
+            end
+        end
+    end
+    return dialog
+end
 prettyui = {
+    Dialog = { new = function (_, options) return fake_dialog(options) end },
+    Confirm = { new = function (_, options)
+        return fake_dialog({ title = options.title, actions = {
+            { label = options.cancelLabel, onClick = function () return true end },
+            { label = options.confirmLabel, onClick = function () options.onConfirm(); return true end },
+        } })
+    end },
     CheckboxButton = { getSize = function () return 200, 100 end },
     SimpleView = { new = function ()
         content = { pickers = {}, fields = {}, buttons = {} }
@@ -85,6 +126,7 @@ prettyui = {
 local sprite_groups = require("src/game/sprite_groups")
 local colour_scheme = require("src/game/colour_scheme")
 local settings = require("src/database/settings")
+local saved_schemes = require("src/database/saved_schemes")
 local settings_window = require("src/interface/settings_window")
 local content_view = require("src/interface/content_view")
 local changes = 0
@@ -185,7 +227,9 @@ assert(settings.tint() == 0x40FF80 and main_field.text == "#40FF80", "without th
 main_field.options.onSubmit(main_field, "blue")
 assert(settings.tint() == 0x40FF80 and main_field.text == "#40FF80", "something that isn't a colour changes nothing, and the field shows the colour again")
 main_field.options.onSubmit(main_field, "")
-assert(settings.tint() == 0x40FF80 and main_field.text == "#40FF80", "nor does clearing the scheme's colour")
+assert(settings.tint() == nil and settings.colours().image_set == nil, "clearing the colour draws the scheme it started from, classic blue")
+assert(main_field.text == "" and main_picker.value == colour_scheme.default_custom_tint * 256 + 0xFF, "with no value shown")
+main_field.options.onSubmit(main_field, "40ff80")
 update_handler()
 assert(built.pickers[2].options.value == 0x40FF80FF, "the parts' pickers start from the scheme's new colour")
 
@@ -206,16 +250,105 @@ assert(tabs_field.text == "" and tabs_picker.value == 0x40FF80FF, "and shows no 
 tabs_picker.options.onChange(nil, 0x445566FF)
 assert(settings.colours().own_part_tints.tabs == 0x445566 and tabs_field.text == "#445566", "a part's picked colour is used and shown")
 
--- A part's own colour stays whatever the scheme.
+-- The premade schemes share their part colours; the custom scheme's are its own.
 built.dropdown.onChange(nil, crimson_index)
 update_handler()
-assert(settings.colours().own_part_tints.tabs == 0x445566, "in another scheme too")
-assert(colour_scheme.sprite_tint(settings.colours(), "RS3_CHILD_TAB_SELECTED", "tabs") == 0x445566, "where it comes before the scheme's colour")
+assert(settings.colours().own_part_tints.tabs == nil and built.fields[tabs_index].options.text == "", "a premade scheme doesn't have the custom scheme's colours")
+built.fields[tabs_index].options.onSubmit(built.fields[tabs_index], "#778899")
+assert(settings.colours().own_part_tints.tabs == 0x778899, "and gets colours of its own")
+assert(colour_scheme.sprite_tint(settings.colours(), "RS3_CHILD_TAB_SELECTED", "tabs") == 0x778899, "which come before the scheme's colour")
 assert(colour_scheme.sprite_tint(settings.colours(), "RS3_BTN_MAIN_NEUTRAL_0", "buttons") == crimson, "which the other parts have")
-assert(built.fields[tabs_index].options.text == "#445566", "and the page shows it")
+built.dropdown.onChange(nil, custom_index)
+update_handler()
+assert(settings.colours().own_part_tints.tabs == 0x445566 and built.fields[1 + tabs_index].options.text == "#445566", "the custom scheme kept its own")
+built.dropdown.onChange(nil, crimson_index)
+update_handler()
+assert(built.fields[tabs_index].options.text == "#778899", "and the page shows the premade one's")
 built.buttons["Use the scheme's colours for all parts"]()
 assert(next(settings.colours().own_part_tints) == nil, "the button gives every part the scheme's colour again")
 assert(built.fields[tabs_index].text == "", "and their values are cleared")
+
+-- Schemes of the player's own: the custom scheme draws the one picked, by name.
+local function pick_custom()
+    built.dropdown.onChange(nil, custom_index)
+    update_handler()
+end
+pick_custom()
+assert(#built.saved_dropdown.entries == 1 and built.saved_dropdown.entries[1].label == "My scheme", "the first is made from the custom scheme's colour")
+local my_scheme_tint = settings.tint()
+
+-- A premade scheme, with the player's colours, is saved under a name and picked.
+built.dropdown.onChange(nil, crimson_index)
+update_handler()
+built.fields[tabs_index].options.onSubmit(built.fields[tabs_index], "#010203")
+built.buttons["Save as a custom scheme"]()
+assert(dialog.field.text == "Crimson", "the name starts as the scheme's")
+dialog.field.text = "   "
+dialog:press("Save")
+assert(not dialog.destroyed and #saved_schemes.all() == 1, "a blank name saves nothing, and the window stays")
+dialog.field.text = "  Red day  "
+dialog:press("Save")
+assert(dialog.destroyed, "a name saves it")
+update_handler()
+assert(settings.colour_scheme() == "custom", "and switches to the custom scheme")
+assert(built.saved_dropdown.entries[built.saved_dropdown.selectedID].label == "Red day", "with it picked, its name tidied")
+assert(settings.tint() == crimson and settings.custom_tint() == nil, "drawn as crimson, with no colour of its own")
+assert(settings.colours().own_part_tints.tabs == 0x010203, "with the colours it had")
+
+-- A scheme saved from one with its own images keeps them until it gets a colour of its own.
+stored.colour_scheme = "darkscape"
+settings.save_look_as("Dark")
+assert(settings.colours().image_set == "darkscape", "a scheme saved from DarkScape keeps its images")
+settings.set_custom_tint(0x203040)
+assert(settings.colours().image_set == nil and settings.colours().tint == 0x203040, "a colour of its own replaces them")
+settings.set_custom_tint(nil)
+assert(settings.colours().image_set == "darkscape", "and clearing it brings them back")
+
+-- Switching between them.
+update_handler()
+open()
+local names = {}
+for _, entry in ipairs(built.saved_dropdown.entries) do names[#names + 1] = entry.label end
+assert(table.concat(names, ",") == "My scheme,Red day,Dark", "in the order they were made")
+local changes_before_pick = changes
+built.saved_dropdown.onChange(nil, 1)
+update_handler()
+assert(settings.tint() == my_scheme_tint and changes == changes_before_pick + 1, "picking one draws it")
+
+-- New copies the one that's picked; a name that's taken gets a number.
+built.buttons["New"]()
+assert(dialog.field.text == "My scheme", "the name starts as the picked one's")
+dialog:press("Save")
+update_handler()
+assert(built.saved_dropdown.entries[built.saved_dropdown.selectedID].label == "My scheme (2)", "a taken name gets a number")
+assert(settings.tint() == my_scheme_tint, "with the same colours")
+
+-- Renaming keeps it picked; a name can be kept.
+built.buttons["Rename"]()
+dialog.field.text = "Copy"
+dialog:press("Save")
+update_handler()
+assert(built.saved_dropdown.entries[built.saved_dropdown.selectedID].label == "Copy", "renamed and still picked")
+built.buttons["Rename"]()
+dialog:press("Save")
+update_handler()
+assert(built.saved_dropdown.entries[built.saved_dropdown.selectedID].label == "Copy", "keeping its name doesn't number it")
+
+-- Deleting asks first, then picks the first that's left.
+built.buttons["Delete"]()
+dialog:press("Cancel")
+assert(#saved_schemes.all() == 4, "cancelling keeps it")
+built.buttons["Delete"]()
+dialog:press("Delete")
+update_handler()
+assert(#saved_schemes.all() == 3 and built.saved_dropdown.entries[built.saved_dropdown.selectedID].label == "My scheme", "deleting it picks the first")
+
+-- A dialog closes with the window.
+built.buttons["Rename"]()
+local open_dialog = dialog
+built.window:Close()
+assert(open_dialog.destroyed, "closing the window closes its dialog")
+open()
 
 -- A scheme can have its own images, with colours for what they leave out.
 stored.colour_scheme = "darkscape"

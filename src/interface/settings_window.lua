@@ -4,6 +4,7 @@
 local sprite_groups = require("src/game/sprite_groups")
 local colour_scheme = require("src/game/colour_scheme")
 local settings = require("src/database/settings")
+local saved_schemes = require("src/database/saved_schemes")
 local guard = require("src/game/guard")
 
 local settings_window = {}
@@ -18,13 +19,15 @@ local min_height = 240
 local combo_width = 220
 local colour_label_width = 150
 local hex_field_width = 110
+local saved_scheme_combo_width = 180
 
 ---@type table?
 local window = nil
 ---@type table?
 local tabs = nil
+-- The small window open over the game, like the one asking for a scheme's name. One at a time.
 ---@type table?
-local import_dialog = nil
+local dialog = nil
 
 -- The tab that's open, also the next time the window opens.
 local open_tab = 1
@@ -61,6 +64,23 @@ end
 ---@return ui.Component?
 local function game_area()
     return ui.Interfaces:GetComponent(id.Component.TOPLEVEL_V2__GAME_AREA)
+end
+
+local function close_dialog()
+    if dialog then
+        dialog:Destroy()
+        dialog = nil
+    end
+end
+
+-- Opens a small window over the game, in place of the one that's open.
+---@param open fun(parent: ui.Component): table Opens it on the given parent.
+local function open_dialog(open)
+    close_dialog()
+    local parent = game_area()
+    if parent ~= nil then
+        dialog = open(parent)
+    end
 end
 
 -- A colour the player chooses with a picker, or by typing its hex value and pressing Enter: a
@@ -199,7 +219,7 @@ end
 local function add_part_colour_choices(page)
     page:AddTitle("Your own colours")
     page:AddText(
-        "Give a part of the interface a colour of your own, in any scheme. A part with no value has the scheme's; clear a value and press Enter to go back to it."
+        "Give a part of the interface a colour of your own. The premade schemes share these; each of your own schemes keeps its own. A part with no value has the scheme's; clear a value and press Enter to go back to it."
     )
 
     -- What a part's picker starts from while it has the scheme's colour.
@@ -231,10 +251,139 @@ local function add_part_colour_choices(page)
     end)
 end
 
+-- Asks for a name for one of the player's own schemes.
+---@param title string
+---@param start_name string What the name field starts with.
+---@param on_named fun(name: string) Called with the name, tidied, when it's saved.
+local function ask_for_name(title, start_name, on_named)
+    local name_field
+    open_dialog(function (parent)
+        return prettyui.Dialog.new(parent, {
+            title = title,
+            width = 360,
+            height = 160,
+            content = function (dialog_window)
+                name_field = dialog_window:AddTextField({
+                    text = start_name,
+                    placeholder = "Name",
+                    maxLength = saved_schemes.longest_name,
+                })
+            end,
+            actions = {
+                {
+                    label = "Cancel",
+                    onClick = function ()
+                        return true
+                    end,
+                },
+                {
+                    label = "Save",
+                    variant = "positive",
+                    onClick = function ()
+                        local name = saved_schemes.clean_name(name_field:GetText())
+                        -- Stays open until there's a name.
+                        if name == nil then
+                            return false
+                        end
+                        on_named(name)
+                        return true
+                    end,
+                },
+            },
+        })
+    end)
+end
+
+---@param name string
+local function ask_to_delete(name)
+    open_dialog(function (parent)
+        return prettyui.Confirm.new(parent, {
+            title = "Delete the scheme",
+            body = "Delete " .. name .. "? This can't be undone.",
+            cancelLabel = "Cancel",
+            confirmLabel = "Delete",
+            confirmVariant = "negative",
+            onConfirm = function ()
+                saved_schemes.delete(name)
+                on_change()
+                build_again_soon()
+            end,
+        })
+    end)
+end
+
+-- The custom scheme's part of the page: which of the player's own schemes it draws, that
+-- scheme's colour, and buttons to make, rename and delete them.
+---@param page table A tab's page.
+local function add_saved_scheme_choice(page)
+    -- Read first: there's always a scheme once it's been asked for.
+    local own_tint = settings.custom_tint()
+    local schemes = saved_schemes.all()
+    local selected_name = saved_schemes.selected().name
+
+    local entries = {}
+    local selected_id = 1
+    for index, scheme in ipairs(schemes) do
+        entries[index] = { label = scheme.name, id = index }
+        if scheme.name == selected_name then
+            selected_id = index
+        end
+    end
+    page:AddText({ text = "Your schemes", width = colour_label_width })
+    page:AddComboBox({
+        inline = true,
+        entries = entries,
+        selectedID = selected_id,
+        width = saved_scheme_combo_width,
+        onChange = function (_, index)
+            local scheme = schemes[index]
+            if scheme == nil then
+                return
+            end
+            saved_schemes.select(scheme.name)
+            on_change()
+            build_again_soon()
+        end,
+    })
+
+    add_colour_choice(page, {
+        label = "Its colour",
+        rgb = own_tint,
+        unset_rgb = settings.custom_base_tint(),
+        on_chosen = function (rgb)
+            settings.set_custom_tint(rgb)
+            on_change()
+            build_again_soon()
+        end,
+        on_unset = function ()
+            settings.set_custom_tint(nil)
+            on_change()
+            build_again_soon()
+        end,
+    })
+
+    page:AddSimpleButton("New", function ()
+        ask_for_name("New custom scheme", selected_name, function (name)
+            settings.save_look_as(name)
+            on_change()
+            build_again_soon()
+        end)
+    end)
+    page:AddSimpleButton("Rename", function ()
+        ask_for_name("Rename the scheme", selected_name, function (name)
+            saved_schemes.rename(selected_name, name)
+            build_again_soon()
+        end)
+    end, { inline = true })
+    page:AddSimpleButton("Delete", function ()
+        ask_to_delete(selected_name)
+    end, { inline = true })
+end
+
 ---@param page table A tab's page.
 local function add_colour_scheme_choice(page)
     page:AddTitle("Colour scheme")
-    page:AddText("Classic blue and DarkScape use their own art. The others are one colour; Custom lets you pick it.")
+    page:AddText("Classic blue and DarkScape use their own art. The others are one colour. Custom has schemes of your own.")
 
     local entries = {}
     for index, scheme in ipairs(colour_scheme.all) do
@@ -258,55 +407,56 @@ local function add_colour_scheme_choice(page)
             build_again_soon()
         end
     })
-    if settings.colour_scheme() == colour_scheme.custom_key then
-        add_colour_choice(page, {
-            label = "Its colour",
-            rgb = settings.custom_tint(),
-            on_chosen = function (rgb)
-                settings.set_custom_tint(rgb)
+    if settings.colour_scheme() ~= colour_scheme.custom_key then
+        page:AddSimpleButton("Save as a custom scheme", function ()
+            local scheme_label = colour_scheme.all[scheme_index(settings.colour_scheme())].label
+            ask_for_name("Save as a custom scheme", scheme_label, function (name)
+                settings.save_look_as(name)
                 on_change()
                 build_again_soon()
-            end
-        })
-
-        page:AddSimpleButton("Import custom scheme", function ()
-            local import_field
-            local game_area_component = game_area()
-            if game_area_component == nil then
-                return
-            end
-            import_dialog = prettyui.Dialog.new(game_area_component, {
-                title = "Import a custom scheme",
-                width = 360,
-                height = 160,
-                content = function (window)
-                    import_field = window:AddTextField({ placeholder = "Import token" })
-                end,
-                actions = {
-                    {
-                        label = "Cancel",
-                        onClick = function ()
-                            return true
-                        end
-                    },
-                    {
-                        label = "Import",
-                        onClick = function ()
-                            -- todo - import
-                            return true
-                        end
-                    }
-                }
-            })
+            end)
         end)
+        return
     end
+    add_saved_scheme_choice(page)
+
+    page:AddSimpleButton("Import custom scheme", function ()
+        local import_field
+        local game_area_component = game_area()
+        if game_area_component == nil then
+            return
+        end
+        dialog = prettyui.Dialog.new(game_area_component, {
+            title = "Import a custom scheme",
+            width = 360,
+            height = 160,
+            content = function (window)
+                import_field = window:AddTextField({ placeholder = "Import token" })
+            end,
+            actions = {
+                {
+                    label = "Cancel",
+                    onClick = function ()
+                        return true
+                    end
+                },
+                {
+                    label = "Import",
+                    onClick = function ()
+                        -- todo - import
+                        return true
+                    end
+                }
+            }
+        })
+    end)
 end
 
 ---@param page table A tab's page.
 local function add_text_colour_choice(page)
     page:AddTitle("Text colours")
     page:AddText(
-        "Your own colours for headings and for other text, in any colour scheme. They need Text colours to be on in the Look tab."
+        "Your own colours for headings and for other text. The premade schemes share these; each of your own schemes keeps its own. They need Text colours to be on in the Look tab."
     )
 
     local heading_choice = add_colour_choice(page, {
@@ -355,13 +505,6 @@ local function refresh_tabs_on_resize()
     end
 end
 
-local function close_import_dialog()
-    if import_dialog then
-        import_dialog:Destroy()
-        import_dialog = nil
-    end
-end
-
 -- Opens the window, or a fresh one if it's open already, where it was and at the size it had when
 -- it was last closed.
 function settings_window.open()
@@ -389,7 +532,7 @@ function settings_window.open()
             save_bounds(closing)
             window = nil
             tabs = nil
-            close_import_dialog()
+            close_dialog()
         end
     })
     refresh_tabs_on_resize()
@@ -424,7 +567,7 @@ end
 
 function settings_window.close()
     builds_again = false
-    close_import_dialog()
+    close_dialog()
     if window then
         save_bounds(window)
         window:Destroy()
