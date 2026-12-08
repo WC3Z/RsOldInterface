@@ -310,7 +310,7 @@ assert(#errors == 0, "no errors while listing what's unstyled: " .. tostring(err
 local all_unstyled = table.concat(unstyled_lines, "\n")
 assert(all_unstyled:find("--- IF35 (35)", 1, true), "a heading for the window: " .. all_unstyled)
 assert(all_unstyled:find("IF35: rectangle rgba 123456FF filled x1", 1, true), "its odd rectangle")
-assert(all_unstyled:find("RS3_BTN_SOMETHING_NEW (in a group, no image)", 1, true), "and a sprite that's only missing its image")
+assert(all_unstyled:find("108 RS3_BTN_SOMETHING_NEW (in a group, no image)", 1, true), "and a sprite that's only missing its image")
 assert(all_unstyled:find("IF35: swapped RS3_BTN_MAIN_NEUTRAL_0", 1, true), "and what the plugin swapped, by the game's name")
 local _, odd_box_lines = all_unstyled:gsub("123456FF", "")
 assert(odd_box_lines == 1, "each kind printed once, not every few seconds: " .. odd_box_lines)

@@ -65,7 +65,17 @@ sprite_groups.all = {
         -- side panels, and round the boxes in plugins' windows.
         name = "content_frames",
         -- RS3_ICON_SLOT_40PX_*: item slots, like in the drop log plugin's window.
-        patterns = { "^RS3_PARENT_CONTENT_TAB_FRAME_%d$", "^RS3_CONTENT_FRAME_%d$", "^RS3_ICON_SLOT_40PX_%d$" },
+        -- GROUPBOX_*: the boxes round the adventure guide's paths and panels, and its progress
+        -- bars' track.
+        patterns = {
+            "^RS3_PARENT_CONTENT_TAB_FRAME_%d$",
+            "^RS3_CONTENT_FRAME_%d$",
+            "^RS3_ICON_SLOT_40PX_%d$",
+            "^GROUPBOX_BODY_CONTENT_PANEL$",
+            "^GROUPBOX_MODAL_PANEL_BACKGROUND$",
+            "^GROUPBOX_PROGRESS_BAR_BACK_5PX$",
+            "^BACKGROUND_GROUPBOX_DEFAULT$",
+        },
         changes_often = false,
     },
     {
@@ -78,7 +88,24 @@ sprite_groups.all = {
         -- STATS_BACKGROUND_BUTTON_*: the cells behind each skill in the Skills window.
         -- AIF_RING_BTN_1_*: the round tab buttons of the tool belt. They looked the same before
         -- the overhaul, and are swapped so colour schemes colour them too.
-        patterns = { "^RS3_BTN_", "^RS3_BUTTON_CLOSE_", "^RS3_BUTTON_LOGOUT_", "^BUTTON_30PX_[A-Z]+$", "^STATS_BACKGROUND_BUTTON_", "^AIF_RING_BTN_1_%d$" },
+        -- COMBATBOXES_*: the skill and auto-retaliate boxes of the legacy combat window.
+        -- NODE_*: the adventure guide's journey map, whose circles change when a step is picked.
+        patterns = {
+            "^RS3_BTN_",
+            "^RS3_BUTTON_CLOSE_",
+            "^RS3_BUTTON_INFO_PARENT_%d$",
+            "^RS3_BUTTON_LOGOUT_",
+            "^BUTTON_30PX_[A-Z]+$",
+            "^STATS_BACKGROUND_BUTTON_",
+            "^AIF_RING_BTN_1_%d$",
+            "^COMBATBOXES_LARGE_%d$",
+            "^COMBATBOXES_VERY_LARGE_%d$",
+            "^NODE_CIRCLE_NORMAL$",
+            "^NODE_CIRCLE_SELECTED$",
+            "^NODE_EMPTY$",
+            "^NODE_PATH_SIDE$",
+            "^NODE_PATH_VERTICAL$",
+        },
         changes_often = true,
     },
     {
@@ -98,6 +125,7 @@ sprite_groups.all = {
             "^BUTTON_CORNERED_[A-Z]+$",
             "^BUTTON_PANEL_DEFAULT$",
             "^BUTTON_PANEL_INACTIVE$",
+            "^BUTTON_ICON_NEUTRAL$",
             "^BUTTON_SIDE_TAB_53X70$",
             "^BACKGROUND_SIDE_TAB$",
             "^BUTTON_ACCORDION_%d+PX$",
@@ -227,7 +255,7 @@ sprite_groups.colour_parts = {
         key = "content_frames",
         label = "Boxes in windows",
         parent = sprite_groups.frames_part,
-        patterns = { "^RS3_CONTENT_FRAME_[0-35-8]$", "^RS3_PARENT_CONTENT_TAB_FRAME_[0-35-8]$" },
+        patterns = { "^RS3_CONTENT_FRAME_[0-35-8]$", "^RS3_PARENT_CONTENT_TAB_FRAME_[0-35-8]$", "^GROUPBOX_", "^BACKGROUND_GROUPBOX_", "^NODE_" },
     },
     { key = "title_bars", label = "Title bars", patterns = {} },
     {
@@ -296,6 +324,7 @@ sprite_groups.colour_parts = {
             "^RS3_BTN_[A-Z]+CREASE_",
             "^RS3_BTN_MODAL_WINDOW_1_CLOSE_",
             "^RS3_BUTTON_CLOSE_",
+            "^RS3_BUTTON_INFO_PARENT_",
             "^RS3_BUTTON_LOGOUT_",
             "^RS3_CHILD_CLOSE_BUTTON_",
         },
@@ -314,7 +343,11 @@ sprite_groups.colour_parts = {
         only_own_colour = true,
         patterns = { "^RS3_BTN_MAIN_NEGATIVE", "^BUTTON_CORNERED_NEGATIVE" },
     },
-    { key = "buttons", label = "Buttons", patterns = { "^RS3_BTN_", "^RS3_BUTTON_", "^BUTTON_", "^STATS_BACKGROUND_BUTTON_", "^AIF_RING_BTN_1_%d$" } },
+    {
+        key = "buttons",
+        label = "Buttons",
+        patterns = { "^RS3_BTN_", "^RS3_BUTTON_", "^BUTTON_", "^STATS_BACKGROUND_BUTTON_", "^AIF_RING_BTN_1_%d$", "^COMBATBOXES_" },
+    },
 }
 
 ---@type table<string, ColourPart>

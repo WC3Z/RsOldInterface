@@ -61,8 +61,9 @@ local function kind_of(component)
         local sprite_id = holder and holder.spriteID
         if sprite_id ~= nil then
             local sprite_name = game_ids.sprite_name(sprite_id)
+            -- With the ID, which the sprite is exported by.
             local name = sprite_id == component_fields.runtime_image_id and "a runtime image"
-                or sprite_name and sprite_name .. sprite_note(sprite_name) or tostring(sprite_id)
+                or sprite_name and sprite_id .. " " .. sprite_name .. sprite_note(sprite_name) or tostring(sprite_id)
             kinds[#kinds + 1] = (field ~= component_fields.on_component and field .. "=" or "") .. name
         end
     end

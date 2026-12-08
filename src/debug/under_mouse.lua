@@ -32,7 +32,8 @@ local function sprite_text(sprite_id)
     if sprite_id == component_fields.runtime_image_id then
         return "a runtime image"
     end
-    return game_ids.sprite_name(sprite_id) or tostring(sprite_id)
+    local sprite_name = game_ids.sprite_name(sprite_id)
+    return sprite_name and sprite_id .. " " .. sprite_name or tostring(sprite_id)
 end
 
 ---@param component ui.Component
