@@ -16,11 +16,11 @@ local recolourer = {}
 -- Where each component type keeps a colour that comes from the skin, and the sprite group that
 -- has to be on for it to be changed: a rectangle's or a text's own colour (the empty name), or an
 -- interactive component's text.
----@type table<string, { group: string, field: string, is_text: boolean }>
+---@type table<string, { group: string, field: string, is_text: boolean, is_button_label: boolean? }>
 local skin_coloured_fields = {
     [ui.ComponentType.RECTANGLE] = { group = "colours", field = "", is_text = false },
     [ui.ComponentType.LABEL] = { group = "text_colours", field = "", is_text = true },
-    [ui.ComponentType.BUTTON] = { group = "text_colours", field = "text", is_text = true },
+    [ui.ComponentType.BUTTON] = { group = "text_colours", field = "text", is_text = true, is_button_label = true },
     [ui.ComponentType.CHECK] = { group = "text_colours", field = "text", is_text = true },
     [ui.ComponentType.INPUTFIELD] = { group = "text_colours", field = "text", is_text = true },
 }
@@ -32,6 +32,7 @@ local skin_coloured_fields = {
 ---@field applied_rgb integer The colour the plugin gave it.
 ---@field visible boolean Whether it was showing when last looked at.
 ---@field is_text boolean
+---@field is_button_label boolean? Whether it's a button's own label (see skin_palette.old_button_label_colour).
 ---@field turn integer Which of the updates it's checked in while it's quiet.
 ---@field left number? Where it was on screen when last looked at.
 ---@field top number?
@@ -78,10 +79,10 @@ local on_new = function () end
 -- Keyed by interface_walker.component_key and the field.
 ---@type table<string, RecolouredColour>
 local recoloured = {}
--- The look's colour for each game colour worked out so far (false for none): rectangles' and
--- texts' separately.
----@type table<integer, integer|false>, table<integer, integer|false>
-local rectangle_colours, text_colours = {}, {}
+-- The look's colour for each game colour worked out so far (false for none): rectangles', texts'
+-- and buttons' labels separately.
+---@type table<integer, integer|false>, table<integer, integer|false>, table<integer, integer|false>
+local rectangle_colours, text_colours, button_label_colours = {}, {}, {}
 -- The same for the browns other plugins draw their panels in (see plugin_panel_colour).
 ---@type table<integer, integer|false>
 local plugin_panel_colours = {}
@@ -90,13 +91,15 @@ local plugin_panel_colours = {}
 -- it alone.
 ---@param game_rgb integer
 ---@param is_text boolean
+---@param is_button_label boolean?
 ---@return integer?
-local function look_colour(game_rgb, is_text)
-    local cache = is_text and text_colours or rectangle_colours
+local function look_colour(game_rgb, is_text, is_button_label)
+    local cache = is_button_label and button_label_colours or is_text and text_colours or rectangle_colours
     local look_rgb = cache[game_rgb]
     if look_rgb == nil then
         if is_text then
-            local old_rgb = skin_palette.old_text_colour(game_rgb)
+            local old_rgb = is_button_label and skin_palette.old_button_label_colour(game_rgb)
+                or skin_palette.old_text_colour(game_rgb)
             look_rgb = old_rgb and colour_scheme.text_colour(old_rgb, colours)
         else
             local old_rgb = skin_palette.old_colour(game_rgb)
@@ -135,9 +138,10 @@ end
 ---@param component ui.Component
 ---@param game_rgb integer
 ---@param is_text boolean
+---@param is_button_label boolean?
 ---@return integer?
-local function look_colour_of(component, game_rgb, is_text)
-    local look_rgb = look_colour(game_rgb, is_text)
+local function look_colour_of(component, game_rgb, is_text, is_button_label)
+    local look_rgb = look_colour(game_rgb, is_text, is_button_label)
     if look_rgb == nil and not is_text then
         look_rgb = plugin_panel_colour(component, game_rgb)
     end
@@ -194,7 +198,7 @@ function recolourer.recolour(component, component_type, walk_kind)
     end
     local field = coloured.field
     local game_rgb = read_colour(component, field)
-    local look_rgb = game_rgb and look_colour_of(component, game_rgb, coloured.is_text)
+    local look_rgb = game_rgb and look_colour_of(component, game_rgb, coloured.is_text, coloured.is_button_label)
     -- Most colours have none: those are told by the colour alone, without working out the
     -- component's key (which reads four IDs).
     if look_rgb == nil or interface_ids_left_alone[component.interfaceID] then
@@ -235,6 +239,7 @@ function recolourer.recolour(component, component_type, walk_kind)
         applied_rgb = look_rgb,
         visible = is_showing,
         is_text = coloured.is_text,
+        is_button_label = coloured.is_button_label,
         turn = known and known.turn or colours_made,
         near_mouse = false,
         checks_since_place = 0,
@@ -281,7 +286,7 @@ local function check(key, colour, update_number)
         pcall(note_place, colour, component)
     end
     local game_rgb = read_colour(component, colour.field)
-    local look_rgb = game_rgb and game_rgb ~= colour.applied_rgb and look_colour_of(component, game_rgb, colour.is_text)
+    local look_rgb = game_rgb and game_rgb ~= colour.applied_rgb and look_colour_of(component, game_rgb, colour.is_text, colour.is_button_label)
     if look_rgb and write_colour(component, colour.field, look_rgb) then
         colour.game_rgb = game_rgb
         colour.applied_rgb = look_rgb
@@ -362,7 +367,7 @@ function recolourer.start(groups, scheme_colours, on_new_colour)
     recoloured = {}
     showing_keys = {}
     showing_keys_are_stale = true
-    rectangle_colours, text_colours = {}, {}
+    rectangle_colours, text_colours, button_label_colours = {}, {}, {}
     plugin_panel_colours = {}
 end
 

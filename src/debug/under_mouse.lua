@@ -68,7 +68,14 @@ local function describe(component, parts)
                 sprites[#sprites + 1] = field_name .. sprite_text(sprite_id) .. swapped
             end
         end
-        return text .. " sprite " .. table.concat(sprites, " ") .. string.format(" rgba %08X", component.rgba or 0)
+        text = text .. " sprite " .. table.concat(sprites, " ") .. string.format(" rgba %08X", component.rgba or 0)
+        -- A button's or checkbox's own label, with its colour (0xRRGGBBAA).
+        local label = component_fields.holder(component, "text")
+        local found, label_rgba, content = pcall(function () return label.rgba, label.content end)
+        if label and found and label_rgba then
+            text = text .. string.format(" label rgba %08X \"%s\"", label_rgba, tostring(content):sub(1, 30))
+        end
+        return text
     end
     return text
 end

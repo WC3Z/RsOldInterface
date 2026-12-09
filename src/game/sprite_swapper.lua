@@ -31,6 +31,7 @@ local sprite_swapper = {}
 
 local subscription_name = "old-interface-sprite-swapper"
 local draw_subscription_name = "old-interface-sprite-swapper-draw"
+local logic_subscription_name = "old-interface-sprite-swapper-logic"
 
 local sprite_fields = component_fields.sprite_fields
 local runtime_image_id = component_fields.runtime_image_id
@@ -73,6 +74,8 @@ local runtime_image_id = component_fields.runtime_image_id
 ---@field updates_between_alert_checks integer How many updates apart each often-checked part is checked while alert: 1 unless there are very many.
 ---@field changes_while_rarely_checked integer How many rarely checked parts the game changed this update (see mark_in_use).
 ---@field containers_to_mark { interface_id: integer, static_id: integer }[] The components whose parts are to be marked in use.
+---@field times_reset table<string, integer> How often the game gave each part (by its key) its own sprite back.
+---@field checked_in_updates table<string, boolean> The parts the game keeps giving their sprite back, which are checked in every update too (see check_parts_in_update).
 ---@field mouse_x number? Where the mouse is, if that can be told.
 ---@field mouse_y number?
 
@@ -90,6 +93,9 @@ local in_turns_per_update = 150
 local in_turns_per_quiet_update = 50
 -- For how many updates after the game last changed a part it's checked before every frame.
 local hot_updates = 10
+-- How often the game has to give a part its own sprite back before it's also checked in every
+-- update (see check_parts_in_update).
+local resets_to_check_in_updates = 2
 -- The game changes a showing button's sprite when the mouse comes over it or leaves, which has to
 -- be undone before the next frame, so parts near the mouse are checked after every update. The
 -- rest change far more rarely, and are checked every few updates, each in its own turn; all of
@@ -125,6 +131,30 @@ local white_rgb = 0xFFFFFF
 -- Interfaces whose parts say they're hidden while they show, so they're in use from the start
 -- (see mark_in_use): the docked windows' tab bars.
 local interface_ids_in_use = game_ids.interface_ids({ "TOPLEVEL_V2_PARENTS_QUICKCHILDREN" })
+
+-- Sprites left as the game's in one interface, by sprite name pattern: RuneMetrics gives its
+-- scrollbar its own sprites back whenever its numbers change, sometimes too late in a frame to be
+-- swapped back before it shows, so the old scrollbar flashed in and out.
+---@type table<integer, string>
+local patterns_left_alone = {}
+for interface_name, pattern in pairs({ TELEMETRY = "^SCROLLBAR_" }) do
+    local interface_id = game_ids.interface_id(interface_name)
+    if interface_id then
+        patterns_left_alone[interface_id] = pattern
+    end
+end
+
+---@param component ui.Component
+---@param sprite_id integer
+---@return boolean
+local function is_left_alone(component, sprite_id)
+    local pattern = patterns_left_alone[component.interfaceID]
+    if pattern == nil then
+        return false
+    end
+    local sprite_name = game_ids.sprite_name(sprite_id)
+    return sprite_name ~= nil and sprite_name:find(pattern) ~= nil
+end
 
 -- Whether a part is checked after every update, and not just in turns. None in an interface that
 -- isn't showing is: the update it shows in, they are again. (But for the interfaces whose parts
@@ -263,6 +293,18 @@ local function tint_part(holder, field, tint, known)
     return game_rgb, applied_rgb
 end
 
+-- The game gave a swapped part its own sprite back. One it keeps doing that to is checked in every
+-- update too (see check_parts_in_update).
+---@param state Swapping
+---@param key string
+local function note_reset(state, key)
+    local times_reset = (state.times_reset[key] or 0) + 1
+    state.times_reset[key] = times_reset
+    if times_reset >= resets_to_check_in_updates then
+        state.checked_in_updates[key] = true
+    end
+end
+
 -- Swaps one part of a component the walk came to, if it shows a sprite the look has an image for.
 ---@param state Swapping
 ---@param component ui.Component
@@ -283,7 +325,7 @@ local function swap_part(state, component, field, walk_kind)
         return
     end
     local look = sprite_images.look_of(sprite_id)
-    if look == nil then
+    if look == nil or is_left_alone(component, sprite_id) then
         if events.enabled then
             events.not_swapped(component, field, sprite_id, state.parts)
         end
@@ -304,6 +346,9 @@ local function swap_part(state, component, field, walk_kind)
         state.hot_until[key] = state.watch.update_number + hot_updates
         if not is_checked_every_update(state.watch, known) then
             mark_in_use(state, known.interface_id, known.static_id)
+        end
+        if sprite_id == known.game_sprite_id then
+            note_reset(state, key)
         end
     elseif is_showing then
         -- New parts often come in batches (a list filling in), so more may follow.
@@ -418,8 +463,9 @@ end
 ---@param key string
 ---@param part SwappedPart
 ---@param is_between_updates boolean Whether this is a frame between updates, where only hot parts are checked.
+---@param is_in_update boolean? Whether this is during an update (see check_parts_in_update).
 ---@return boolean # Whether it was swapped again.
-local function swap_again_if_changed(state, key, part, is_between_updates)
+local function swap_again_if_changed(state, key, part, is_between_updates, is_in_update)
     local watch = state.watch
     local holder, component, sprite_id = find(part)
     if holder == nil or component == nil then
@@ -468,11 +514,14 @@ local function swap_again_if_changed(state, key, part, is_between_updates)
         if was_rebuilt then
             interface_watcher.walk_container_soon(watch, part.interface_id, part.static_id)
         end
+        if sprite_id == part.game_sprite_id then
+            note_reset(state, key)
+        end
         if (not was_checked_every_update or part.in_use) and not is_between_updates then
             mark_in_use(state, part.interface_id, part.static_id)
         end
         if events.enabled then
-            events.swapped_again(key, part, sprite_id, was_checked_every_update, was_rebuilt, is_between_updates)
+            events.swapped_again(key, part, sprite_id, was_checked_every_update, was_rebuilt, is_between_updates, is_in_update)
         end
         -- What the game shows now is what it should get back when stopped.
         part.game_sprite_id = sprite_id
@@ -482,6 +531,22 @@ local function swap_again_if_changed(state, key, part, is_between_updates)
         part.game_rgb, part.applied_rgb = tint_part(holder, part.field, current_look and current_look.tint, part)
     end
     return was_swapped
+end
+
+-- Parts the game keeps giving their own sprite back (RuneMetrics' scrollbar, every time its numbers
+-- change) are also checked during each update. The check before the frame can come before the
+-- update that frame shows, and then the game's sprite showed for that one frame.
+---@param state Swapping
+local function check_parts_in_update(state)
+    for key in pairs(state.checked_in_updates) do
+        local part = state.parts[key]
+        if part == nil then
+            state.checked_in_updates[key] = nil
+            state.times_reset[key] = nil
+        else
+            swap_again_if_changed(state, key, part, false, true)
+        end
+    end
 end
 
 -- Hot parts are checked before every frame (see the top of the file).
@@ -778,6 +843,8 @@ function sprite_swapper.start(groups, colours, window_look)
         checked_often_is_stale = true,
         changes_while_rarely_checked = 0,
         containers_to_mark = {},
+        times_reset = {},
+        checked_in_updates = {},
         mouse_x = nil,
         mouse_y = nil,
     }
@@ -785,6 +852,11 @@ function sprite_swapper.start(groups, colours, window_look)
         events.started(watch)
     end
     Event.Draw.Subscribe(draw_subscription_name, guard.guarded("before a frame", before_frame))
+    Event.Logic.Subscribe(logic_subscription_name, guard.guarded("in an update", function ()
+        if swapping then
+            check_parts_in_update(swapping)
+        end
+    end))
     Event.KeyDown.Subscribe(subscription_name, guard.guarded("on a key press", function ()
         interface_watcher.player_did_something(watch)
     end))
@@ -798,6 +870,7 @@ function sprite_swapper.stop()
     swapping = nil
     interface_watcher.stop(state.watch)
     Event.Draw.Unsubscribe(draw_subscription_name)
+    Event.Logic.Unsubscribe(logic_subscription_name)
     Event.KeyDown.Unsubscribe(subscription_name)
     restore(state.parts)
     recolourer.stop()

@@ -226,13 +226,14 @@ end
 ---@param was_checked_every_update boolean
 ---@param was_rebuilt boolean Whether it was taken as the game rebuilding the component.
 ---@param is_between_updates boolean
-function events.swapped_again(key, part, sprite_id, was_checked_every_update, was_rebuilt, is_between_updates)
+---@param is_in_update boolean? Caught during the update, not before the frame.
+function events.swapped_again(key, part, sprite_id, was_checked_every_update, was_rebuilt, is_between_updates, is_in_update)
     local found_mouse, mouse_x, mouse_y = pcall(function () return Mouse.GetX(), Mouse.GetY() end)
     local mouse = found_mouse and string.format("mouse %s,%s", tostring(mouse_x), tostring(mouse_y)) or "mouse unknown"
     local place = part.left and string.format("at %.0f,%.0f-%.0f,%.0f", part.left, part.top, part.right, part.bottom) or "place unknown"
     activity_log.trace(update_number(), part.interface_id, sprite_id, string.format("%s swapped again before frame %d (was %d, %s, %s, %s, %s, %s)",
         key, frame_number, part.game_sprite_id, part.visible and "showing" or "hidden", was_checked_every_update and "every update" or "in turns",
-        is_between_updates and "between updates" or "after an update", place, mouse))
+        is_in_update and "in an update" or is_between_updates and "between updates" or "after an update", place, mouse))
     stats.reswapped = stats.reswapped + 1
     if sprite_id == part.game_sprite_id then
         stats.rebuilt[part.interface_id] = (stats.rebuilt[part.interface_id] or 0) + 1

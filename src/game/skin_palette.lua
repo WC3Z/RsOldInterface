@@ -77,6 +77,22 @@ function skin_palette.old_text_colour(rgb)
     return other_text_colours[rgb]
 end
 
+-- Buttons' own labels whose colour is the old look's for something else. The gold action buttons'
+-- dark brown (like the adventure guide's Directions) stays on the gold main buttons, which are
+-- separate text over a sprite (the group window's Ready), but these buttons are drawn like the
+-- others, dark, so their label is light like theirs.
+---@type table<integer, integer>
+local button_label_colours = {
+    [0x372D1E] = 0xA6C7D6,
+}
+
+-- The old colour for a button's own label, or nil if it has none.
+---@param rgb integer
+---@return integer?
+function skin_palette.old_button_label_colour(rgb)
+    return button_label_colours[rgb] or skin_palette.old_text_colour(rgb)
+end
+
 -- Other plugins draw their own panels, rows and lines as rectangles in the current look's browns:
 -- warm, dark, nearly grey colours that aren't in the skin. Their old colour is the panel blue of
 -- the old Bank (#1E3146, which the current look's panel brown #332E29 becomes), lighter or

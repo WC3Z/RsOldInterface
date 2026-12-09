@@ -31,8 +31,8 @@ local function enum(values)
   return e
 end
 config = { Enum = {
-  TOPLEVEL_V2_SKIN_COLOUR_NORMAL = enum({ [0] = 0xF0BE79, [3] = 0xE3D7CF, [12] = 0x24211E }),
-  TOPLEVEL_V2_SKIN_COLOUR_MOBILE = enum({ [0] = 0xD9DBA9, [3] = 0xA1EAFC, [12] = 0x152648 }),
+  TOPLEVEL_V2_SKIN_COLOUR_NORMAL = enum({ [0] = 0xF0BE79, [3] = 0xE3D7CF, [12] = 0x24211E, [20] = 0x372D1E }),
+  TOPLEVEL_V2_SKIN_COLOUR_MOBILE = enum({ [0] = 0xD9DBA9, [3] = 0xA1EAFC, [12] = 0x152648, [20] = 0x482608 }),
 } }
 
 local function sprite(iface, static, sid, visible)
@@ -65,12 +65,17 @@ local plain = { interfaceID = 5, staticID = 4, categoryID = -1, dynamicID = -1, 
 local button = { interfaceID = 5, staticID = 6, categoryID = -1, dynamicID = -1, type = ui.ComponentType.BUTTON, visibleGlobal = true,
   sprite = sprite(5, 6, 101, true), text = { rgba = 0xE3D7CF80, content = "Preview" } }
 local plugin_label = { interfaceID = 5, staticID = 8, categoryID = -1, dynamicID = -1, type = ui.ComponentType.LABEL, visibleGlobal = true, rgb = 0xE7D7B0, content = "Font" }
+local action_button = { interfaceID = 5, staticID = 9, categoryID = -1, dynamicID = -1, type = ui.ComponentType.BUTTON, visibleGlobal = true,
+  sprite = sprite(5, 9, 101, true), text = { rgba = 0x372D1EFF, content = "Directions" } }
+local ready_label = { interfaceID = 5, staticID = 10, categoryID = -1, dynamicID = -1, type = ui.ComponentType.LABEL, visibleGlobal = true, rgb = 0x372D1E, content = "Ready" }
 local card = { interfaceID = 5, staticID = 7, categoryID = -1, dynamicID = -1, type = ui.ComponentType.RECTANGLE, visibleGlobal = true, rgb = 0x24211E }
 loaded[5][3] = label
 loaded[5][4] = plain
 loaded[5][6] = button
 loaded[5][7] = card
 loaded[5][8] = plugin_label
+loaded[5][9] = action_button
+loaded[5][10] = ready_label
 
 local swapper = require("src/game/sprite_swapper")
 local groups = require("src/game/sprite_groups")
@@ -83,6 +88,8 @@ assert(plain.rgb == 0x00FF00, "text without a skin colour left alone")
 assert(button.text.rgba == 0xA6C7D680, "button text gets the old desktop blue-grey, alpha kept")
 assert(card.rgb == 0x152648, "card gets the mobile skin colour")
 assert(plugin_label.rgb == 0xA6C7D6, "a plugin window's label gets the old label colour")
+assert(action_button.text.rgba == 0xA6C7D6FF, "a gold action button's dark brown label is light, like other buttons' labels")
+assert(ready_label.rgb == 0x482608, "the same brown as separate text (a gold main button's) gets the old dark brown")
 label.rgb = 0xF0BE79
 logic() draw()
 assert(label.rgb == 0xFCC907, "reset text recoloured before the frame")
@@ -1042,6 +1049,19 @@ tick(700)
 late_window_piece.spriteID = 101
 load(30, { [0] = late_window_piece })
 assert(updates_until_swapped(late_window_piece) == 1, "loaded again later: swapped before its first frame, as its ID is known")
+-- a part the game keeps giving its own sprite back (RuneMetrics' scrollbar, whenever its numbers
+-- change) is swapped back during the update that does it from then on: the check before a frame
+-- can come before the update that frame shows
+for _ = 1, 2 do
+  tick(30)
+  window_piece.spriteID = 101
+  tick(10)
+  assert(window_piece.spriteID == -1, "given its sprite back: swapped again")
+end
+tick(30)
+window_piece.spriteID = 101
+logic()
+assert(window_piece.spriteID == -1, "given its sprite back again: swapped back in that update, before any frame")
 fresh_swapper.stop()
 loaded[28], loaded[29], loaded[30] = nil, nil, nil
 
@@ -1122,6 +1142,25 @@ assert(body.rgb == 0x445566, "other text gets the player's body colour")
 assert(tinted_card.rgb == 0x152648, "panels keep the classic colour")
 fresh_swapper.stop()
 assert(heading.rgb == 0xF0BE79 and body.rgb == 0xE3D7CF, "stopping gives back the game's text colours")
+
+-- RuneMetrics' scrollbar is left as the game's (it gets its sprites back too late in some frames
+-- to swap without flashing); its other parts and scrollbars elsewhere are swapped
+names[109] = "SCROLLBAR_V2_0"
+Plugin.resources.frames.SCROLLBAR_V2_0 = "img_scrollbar"
+id.Interface.TELEMETRY = 1588
+package.loaded["src/game/sprite_swapper"] = nil
+fresh_swapper = require("src/game/sprite_swapper")
+local metrics_scrollbar, metrics_button = sprite(1588, 0, 109, true), sprite(1588, 1, 101, true)
+local other_scrollbar = sprite(40, 0, 109, true)
+load(1588, { [0] = metrics_scrollbar, [1] = metrics_button })
+load(40, { [0] = other_scrollbar })
+fresh_swapper.start(groups.names(all_on))
+tick(10)
+assert(metrics_scrollbar.spriteID == 109, "RuneMetrics' scrollbar keeps the game's sprite")
+assert(metrics_button.spriteID == -1, "RuneMetrics' other parts are swapped")
+assert(other_scrollbar.spriteID == -1, "a scrollbar elsewhere is swapped")
+fresh_swapper.stop()
+loaded[1588], loaded[40], names[109], id.Interface.TELEMETRY = nil, nil, nil, nil
 
 -- nothing above made the plugin print an error (but for the one asked for)
 assert(#errors == 1, "unexpected error: " .. tostring(errors[2]))

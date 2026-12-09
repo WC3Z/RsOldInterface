@@ -126,6 +126,7 @@ sprite_groups.all = {
             "^BUTTON_PANEL_DEFAULT$",
             "^BUTTON_PANEL_INACTIVE$",
             "^BUTTON_ICON_NEUTRAL$",
+            "^BUTTON_ACTION_POSITIVE$",
             "^BUTTON_SIDE_TAB_53X70$",
             "^BACKGROUND_SIDE_TAB$",
             "^BUTTON_ACCORDION_%d+PX$",
