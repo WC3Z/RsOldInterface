@@ -10,6 +10,8 @@ local function swap_what_is_on()
     sprite_swapper.start(sprite_groups.names(settings.is_on), settings.colours(), settings.window_look())
 end
 
+-- DEBUG: remove before committing.
+require("src/game/debug_tools").events.enable({ under_mouse = true })
 swap_what_is_on()
 settings_window.start(swap_what_is_on)
 content_view.start()

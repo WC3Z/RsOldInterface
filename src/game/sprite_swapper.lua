@@ -243,6 +243,17 @@ local function mouse_position()
     return Mouse.GetX(), Mouse.GetY()
 end
 
+-- How many screen pixels an interface unit is: the mouse is in screen pixels, where components are
+-- in interface units, and with the game's interface scaling (a percentage) on they differ.
+---@return number
+local function interface_scale()
+    local found, percentage = pcall(function () return game.options.InterfaceScale.setting end)
+    if found and type(percentage) == "number" and percentage > 0 then
+        return percentage / 100
+    end
+    return 1
+end
+
 -- Notes that every part in the same static component (with what the game created inside it) is
 -- to be checked often for a while (see in_use_updates and mark_what_is_in_use). A part is in use when the game changes it while it's only checked in
 -- turns: some parts say they're hidden while they show (like docked windows' tab buttons), so the
@@ -757,7 +768,9 @@ end
 ---@param is_between_updates boolean
 local function check_parts_under_mouse(state, is_between_updates)
     local found, mouse_x, mouse_y = pcall(mouse_position)
-    state.mouse_x, state.mouse_y = found and mouse_x or nil, found and mouse_y or nil
+    local scale = interface_scale()
+    state.mouse_x = found and mouse_x and mouse_x / scale or nil
+    state.mouse_y = found and mouse_y and mouse_y / scale or nil
     if state.mouse_x == nil or state.mouse_y == nil then
         return
     end

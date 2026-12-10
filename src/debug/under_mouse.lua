@@ -1,7 +1,7 @@
 -- DEBUG: prints what's under the mouse, to find out what one thing on screen is made of. Point at
 -- it and press Control and Shift together: every showing component whose box holds the mouse is
 -- printed, smallest first, with its type, size, colour, sprite (and the sprite the game had, for
--- one the plugin swapped) or text. (It used to print whenever the mouse rested, which during play
+-- one the plugin swapped) or text, and how a sprite is laid out (tiled or stretched, margins). (It used to print whenever the mouse rested, which during play
 -- was all the time.)
 local interface_walker = require("src/game/interface_walker")
 local component_fields = require("src/game/component_fields")
@@ -36,6 +36,24 @@ local function sprite_text(sprite_id)
     return sprite_name and sprite_id .. " " .. sprite_name or tostring(sprite_id)
 end
 
+-- How the game draws a sprite over its component: tiled, or stretched, and split into segments by
+-- its margins (see the game's documentation on image layout). Under interface scaling a plugin's
+-- image drawn tiled or in segments can show seams.
+---@param holder ui.Component|userdata|table
+---@return string
+local function layout_text(holder)
+    local found, is_tiling, margins = pcall(function () return holder.isTiling, holder.visualMargins end)
+    if not found then
+        return ""
+    end
+    local text = is_tiling and " tiled" or " stretched"
+    local read, left, top, right, bottom = pcall(function () return margins.left, margins.top, margins.right, margins.bottom end)
+    if read and left and (left + top + right + bottom) > 0 then
+        text = text .. string.format(" margins %d,%d,%d,%d", left, top, right, bottom)
+    end
+    return text
+end
+
 ---@param component ui.Component
 ---@param parts table<string, SwappedPart>
 ---@return string
@@ -65,7 +83,7 @@ local function describe(component, parts)
                 local part = parts[key .. ":" .. field]
                 local swapped = part and (" (swapped, the game's: " .. sprite_text(part.game_sprite_id) .. ")") or ""
                 local field_name = field ~= component_fields.on_component and field .. "=" or ""
-                sprites[#sprites + 1] = field_name .. sprite_text(sprite_id) .. swapped
+                sprites[#sprites + 1] = field_name .. sprite_text(sprite_id) .. layout_text(holder) .. swapped
             end
         end
         text = text .. " sprite " .. table.concat(sprites, " ") .. string.format(" rgba %08X", component.rgba or 0)
@@ -118,6 +136,64 @@ local function print_what_is_at(parts, interface_ids, x, y)
     end
 end
 
+-- The game's interface scaling option as it reads, to learn how its value maps to a scale: the
+-- mouse is in screen pixels, components' places in interface units, which differ when scaled.
+---@return string
+local function interface_scale_text()
+    local found, setting, label, low, high = pcall(function ()
+        local option = game.options.InterfaceScale
+        return option.setting, option:GetLabel(option.setting), option.min, option.max
+    end)
+    if not found then
+        return "unreadable: " .. tostring(setting)
+    end
+    return string.format("setting %s, label %s, min %s, max %s", tostring(setting), tostring(label), tostring(low), tostring(high))
+end
+
+-- The interface scale: the option's setting is a percentage (seen in game: 150 at 150%).
+---@return number
+local function interface_scale()
+    local found, setting = pcall(function () return game.options.InterfaceScale.setting end)
+    if found and type(setting) == "number" and setting >= 50 and setting <= 400 then
+        return setting / 100
+    end
+    return 1
+end
+
+-- Lists, once per sprite name, the swapped sprites showing now that the game draws tiled or in
+-- segments, with the biggest component each is drawn on: under interface scaling, a plugin's image
+-- drawn so shows seams where the copies or segments meet.
+---@param parts table<string, SwappedPart>
+local function print_tiled_parts(parts)
+    local by_name = {}
+    for _, part in pairs(parts) do
+        local component = component_fields.find(part)
+        local holder = component and component_fields.holder(component, part.field)
+        local found, showing, is_tiling, margins, width, height = pcall(function ()
+            local visual_margins = holder.visualMargins
+            local margin_text = visual_margins and string.format("%d,%d,%d,%d", visual_margins.left, visual_margins.top, visual_margins.right, visual_margins.bottom) or "none"
+            return component.visibleGlobal, holder.isTiling, margin_text, component.width, component.height
+        end)
+        if found and showing and (is_tiling or (margins ~= "none" and margins ~= "0,0,0,0")) then
+            local name = (game_ids.sprite_name(part.game_sprite_id) or tostring(part.game_sprite_id))
+                .. (is_tiling and " tiled" or " stretched") .. " margins " .. margins
+            local seen = by_name[name] or { count = 0, width = 0, height = 0 }
+            seen.count = seen.count + 1
+            seen.width, seen.height = math.max(seen.width, width), math.max(seen.height, height)
+            by_name[name] = seen
+        end
+    end
+    local lines = {}
+    for name, seen in pairs(by_name) do
+        lines[#lines + 1] = string.format("%s: %d, up to %dx%d", name, seen.count, seen.width, seen.height)
+    end
+    table.sort(lines)
+    print(string.format("%s%d kinds of tiled or segmented sprites showing:", prefix, #lines))
+    for _, line in ipairs(lines) do
+        print(prefix .. "  " .. line)
+    end
+end
+
 ---@return boolean
 local function are_keys_held()
     return Keyboard.IsControlDown() and Keyboard.IsShiftDown()
@@ -140,9 +216,12 @@ function under_mouse.check(parts, interface_ids)
         end
         return Mouse.GetX(), Mouse.GetY()
     end)
+    print(prefix .. "interface scaling " .. interface_scale_text())
     if found_mouse and x ~= nil and y ~= nil then
-        print_what_is_at(parts, interface_ids, x, y)
+        local scale = interface_scale()
+        print_what_is_at(parts, interface_ids, math.floor(x / scale), math.floor(y / scale))
     end
+    print_tiled_parts(parts)
 end
 
 return under_mouse

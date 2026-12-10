@@ -1340,6 +1340,29 @@ end
 fresh_swapper.stop()
 loaded[47], loaded[48] = nil, nil
 
+-- with the game's interface scaling on, the mouse (in screen pixels) is turned into interface
+-- units before it's compared with where parts are: a hovered button is still swapped back before
+-- the next frame
+local scaled_button = sprite(49, 0, 101, true)
+scaled_button.xyGlobal, scaled_button.width, scaled_button.height = { x = 400, y = 300 }, 40, 20
+load(49, { [0] = scaled_button })
+local scaled_mouse = { x = 1, y = 1 }
+Mouse = { IsAvailable = function () return true end, GetX = function () return scaled_mouse.x end, GetY = function () return scaled_mouse.y end }
+game = { options = { InterfaceScale = { setting = 150 } } }
+fresh_swapper.start(groups.names(all_on))
+tick(400)
+scaled_mouse.x, scaled_mouse.y = 615, 465
+tick(3)
+for round = 1, 5 do
+  tick(1)
+  logic() draw()
+  scaled_button.spriteID = 102
+  draw()
+  assert(scaled_button.spriteID == -1, "round " .. round .. ": hovered at 150% scaling, swapped back before the next frame")
+end
+fresh_swapper.stop()
+Mouse, game, loaded[49] = nil, nil, nil
+
 -- a key press makes the plugin look for what it opened, like something from the server does, but
 -- isn't itself something happening: most presses open nothing, and a held key repeats
 local interface_watcher = require("src/game/interface_watcher")
