@@ -2,7 +2,8 @@
     "private": true,
     "type": "module",
     "scripts": {
-        "test": "node run.mjs"
+        "test": "node run.mjs",
+        "benchmark": "node benchmark.mjs"
     },
     "devDependencies": {
         "wasmoon": "^1.16.0"
