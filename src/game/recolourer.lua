@@ -30,7 +30,7 @@ local skin_coloured_fields = {
 ---@field field string
 ---@field game_rgb integer The colour the game gave it, which it gets back when the plugin stops.
 ---@field applied_rgb integer The colour the plugin gave it.
----@field visible boolean Whether it was showing when last looked at.
+---@field visible boolean Whether it was showing when last asked, which isn't at every check (see check).
 ---@field is_text boolean
 ---@field is_button_label boolean? Whether it's a button's own label (see skin_palette.old_button_label_colour).
 ---@field turn integer Which of the updates it's checked in while it's quiet.
@@ -42,7 +42,8 @@ local skin_coloured_fields = {
 ---@field checks_since_place integer How many times it was looked at since its place was last read.
 ---@field hot_until integer The update until which it's checked after every update (see hot_updates).
 
--- Hidden recoloured colours are only checked every this many updates: they can't flash.
+-- Hidden recoloured colours are only checked every this many updates: they can't flash. Each in
+-- its own turn, so the work is spread evenly over the updates.
 local hidden_check_interval = 10
 -- While it's quiet (nothing from the server, opened, rebuilt or pressed for a few updates), showing ones
 -- are checked every few updates, each in its own turn, and hidden ones more rarely still.
@@ -54,16 +55,21 @@ local quiet_check_interval = 4
 local hot_updates = 500
 local near_mouse_margin = 12
 local checks_between_places = 4
+-- A multiple of hidden_check_interval (see hidden_keys_by_turn).
 local quiet_hidden_check_interval = 40
 -- The update the colours were last checked after (for what walks find in between).
 local current_update = 0
 -- How many colours were recoloured for the first time, to give each its turn.
 local colours_made = 0
--- The keys of the recoloured colours that were showing when last looked at, and whether colours
--- were recoloured for the first time since the list was made (see recolourer.recolour_changed).
+-- The keys of the recoloured colours that were showing when last looked at, and of the hidden
+-- ones by the turn they're checked in (their `turn` modulo quiet_hidden_check_interval, plus one),
+-- so that an update only goes through the ones it checks: there are hundreds, most of them hidden.
 ---@type string[]
 local showing_keys = {}
-local showing_keys_are_stale = true
+---@type string[][]
+local hidden_keys_by_turn = {}
+-- Whether colours were recoloured for the first time, or showed or hid, since the lists were made.
+local lists_are_stale = true
 
 -- Interfaces whose colours are left alone: hover tooltips are rebuilt for every hover, so their
 -- text would change colour a moment after showing each time.
@@ -186,6 +192,14 @@ local function is_near_mouse(colour, mouse_x, mouse_y)
         and mouse_y >= colour.top - near_mouse_margin and mouse_y <= colour.bottom + near_mouse_margin
 end
 
+-- Whether recolour does anything for components of a type, with the groups that are on.
+---@param component_type string
+---@return boolean
+function recolourer.recolours_type(component_type)
+    local coloured = skin_coloured_fields[component_type]
+    return coloured ~= nil and swapped_groups[coloured.group] == true
+end
+
 -- Gives a component's skin colour the look's, if it has one. Called for every component walked,
 -- so it does as little as it can for the many with nothing to change.
 ---@param component ui.Component
@@ -227,7 +241,9 @@ function recolourer.recolour(component, component_type, walk_kind)
     end
     if known == nil then
         colours_made = colours_made + 1
-        showing_keys_are_stale = true
+    end
+    if known == nil or known.visible ~= is_showing then
+        lists_are_stale = true
     end
     recoloured[key] = {
         interface_id = component.interfaceID,
@@ -256,8 +272,12 @@ end
 ---@return ui.Component?
 local function find(colour)
     local component = component_fields.find(colour)
-    local coloured = component and skin_coloured_fields[component.type]
-    -- The game can reuse a component's IDs for another type of component.
+    -- A static component keeps its type; the game can reuse the IDs of one it created for another
+    -- type of component.
+    if component == nil or colour.category_id == component_fields.static_category_id then
+        return component
+    end
+    local coloured = skin_coloured_fields[component.type]
     if coloured and coloured.field == colour.field then
         return component
     end
@@ -276,11 +296,20 @@ local function check(key, colour, update_number)
         recoloured[key] = nil
         return false
     end
-    colour.visible = component.visibleGlobal
     -- Where it is now only matters once the mouse comes near, and reading it is several reads from
     -- the game: every time for what's near the mouse, every few checks for the rest.
     colour.checks_since_place = colour.checks_since_place + 1
     local place_is_due = colour.left == nil or colour.near_mouse or colour.checks_since_place >= checks_between_places
+    -- Whether it shows is another read. A hidden one is asked every time, so that its showing is
+    -- noticed at once; a showing one as often as where it is, as thinking it still shows only
+    -- costs some checks.
+    if not colour.visible or place_is_due then
+        local is_showing = component.visibleGlobal
+        if is_showing ~= colour.visible then
+            colour.visible = is_showing
+            lists_are_stale = true
+        end
+    end
     if colour.visible and place_is_due then
         colour.checks_since_place = 0
         pcall(note_place, colour, component)
@@ -295,51 +324,55 @@ local function check(key, colour, update_number)
     return true
 end
 
--- Gives the look's colour again where the game has set its own since. Showing colours are kept
--- on a list of their own, so that most updates don't have to go through every recoloured colour
--- (hundreds, most of them hidden). Every few updates all of them are looked at, hidden ones too,
--- and the list is made anew.
+-- Lists the recoloured colours by whether they were showing when last looked at.
+local function list_colours()
+    showing_keys = {}
+    hidden_keys_by_turn = {}
+    for turn = 1, quiet_hidden_check_interval do
+        hidden_keys_by_turn[turn] = {}
+    end
+    for key, colour in pairs(recoloured) do
+        local keys = colour.visible and showing_keys or hidden_keys_by_turn[colour.turn % quiet_hidden_check_interval + 1]
+        keys[#keys + 1] = key
+    end
+    lists_are_stale = false
+end
+
+-- Gives the look's colour again where the game has set its own since. Showing and hidden colours
+-- are kept on lists of their own, so that an update doesn't have to go through every recoloured
+-- colour; the lists are made anew when a colour is added, shows or hides.
 ---@param update_number integer
 ---@param is_quiet boolean Whether nothing is likely to be changing (see interface_watcher.is_alert).
 ---@param mouse_x number? Where the mouse is, if that can be told.
 ---@param mouse_y number?
 function recolourer.recolour_changed(update_number, is_quiet, mouse_x, mouse_y)
     current_update = update_number
-    local checks_all = update_number % (is_quiet and quiet_hidden_check_interval or hidden_check_interval) == 0
+    if lists_are_stale then
+        list_colours()
+    end
     local checked = 0
-    if checks_all then
-        showing_keys = {}
-        for key, colour in pairs(recoloured) do
-            if check(key, colour, update_number) then
+    for _, key in ipairs(showing_keys) do
+        local colour = recoloured[key]
+        if colour then
+            -- The game changes a panel's or a text's colour when the mouse comes over it or
+            -- leaves, so the ones near the mouse are looked at after every update.
+            local was_near = colour.near_mouse
+            colour.near_mouse = is_near_mouse(colour, mouse_x, mouse_y)
+            local is_its_turn = not is_quiet or (update_number + colour.turn) % quiet_check_interval == 0
+            local is_hot = colour.hot_until >= update_number
+            if (is_its_turn or is_hot or colour.near_mouse or was_near) and check(key, colour, update_number) then
                 checked = checked + 1
-                if colour.visible then
-                    showing_keys[#showing_keys + 1] = key
-                end
             end
         end
-        showing_keys_are_stale = false
-    else
-        if showing_keys_are_stale then
-            showing_keys = {}
-            for key, colour in pairs(recoloured) do
-                if colour.visible then
-                    showing_keys[#showing_keys + 1] = key
-                end
-            end
-            showing_keys_are_stale = false
-        end
-        for _, key in ipairs(showing_keys) do
+    end
+    -- The hidden ones whose turn it is: every hidden_check_interval updates each, or every
+    -- quiet_hidden_check_interval while it's quiet.
+    local interval = is_quiet and quiet_hidden_check_interval or hidden_check_interval
+    for turn = update_number % interval, quiet_hidden_check_interval - 1, interval do
+        for _, key in ipairs(hidden_keys_by_turn[turn + 1]) do
             local colour = recoloured[key]
-            if colour then
-                -- The game changes a panel's or a text's colour when the mouse comes over it or
-                -- leaves, so the ones near the mouse are looked at after every update.
-                local was_near = colour.near_mouse
-                colour.near_mouse = is_near_mouse(colour, mouse_x, mouse_y)
-                local is_its_turn = not is_quiet or (update_number + colour.turn) % quiet_check_interval == 0
-                local is_hot = colour.hot_until >= update_number
-                if (is_its_turn or is_hot or colour.near_mouse or was_near) and check(key, colour, update_number) then
-                    checked = checked + 1
-                end
+            if colour and check(key, colour, update_number) then
+                checked = checked + 1
             end
         end
     end
@@ -365,8 +398,7 @@ function recolourer.start(groups, scheme_colours, on_new_colour)
     colours = scheme_colours
     on_new = on_new_colour
     recoloured = {}
-    showing_keys = {}
-    showing_keys_are_stale = true
+    lists_are_stale = true
     rectangle_colours, text_colours, button_label_colours = {}, {}, {}
     plugin_panel_colours = {}
 end
@@ -380,8 +412,7 @@ function recolourer.stop()
         end
     end
     recoloured = {}
-    showing_keys = {}
-    showing_keys_are_stale = true
+    lists_are_stale = true
 end
 
 return recolourer

@@ -42,7 +42,8 @@ local runtime_image_id = component_fields.runtime_image_id
 ---@field field string
 ---@field game_sprite_id integer The sprite the game gave it, which it gets back when the plugin stops.
 ---@field changing_image_name string? The name of the image it draws, where that can change while the sprite stays the same (see SpriteLook.follows_title).
----@field visible boolean Whether it was showing when last looked at.
+---@field visible boolean Whether it was showing when last asked, which isn't at every check (see note_showing_and_place).
+---@field follows_title boolean Whether its image depends on the window's title (see SpriteLook.follows_title).
 ---@field changes_often boolean Whether the game changes it all the time, like a button's hover state.
 ---@field checked_while_hidden boolean Whether it's checked after every update even while hidden, like a big window's frame.
 ---@field in_use boolean Whether the game changed it, or a part next to it, while it was checked in turns (see mark_in_use).
@@ -61,6 +62,7 @@ local runtime_image_id = component_fields.runtime_image_id
 ---@class Swapping
 ---@field watch InterfaceWatch
 ---@field parts table<string, SwappedPart> Keyed by interface_walker.component_key and the field.
+---@field keys_by_container table<string, table<string, boolean>> The keys of the parts in each static component (with what the game created inside it), by "interface:static".
 ---@field hot_until table<string, integer> The update until which each part (by its key) is checked before every frame.
 ---@field in_turns string[] The keys of the parts checked in turns, listed at the start of each round.
 ---@field in_turns_index integer Where in that list the next update carries on.
@@ -70,7 +72,7 @@ local runtime_image_id = component_fields.runtime_image_id
 ---@field checked_often string[] The keys of the parts that are checked often (see list_parts_checked_often).
 ---@field believed_hidden string[] The keys of hover-prone parts that were hidden when last looked at.
 ---@field checked_often_listed_at integer The update that list was made in.
----@field checked_often_is_stale boolean Whether parts were added or marked since.
+---@field checked_often_is_stale boolean Whether parts were added, marked, shown or hidden since.
 ---@field updates_between_alert_checks integer How many updates apart each often-checked part is checked while alert: 1 unless there are very many.
 ---@field changes_while_rarely_checked integer How many rarely checked parts the game changed this update (see mark_in_use).
 ---@field containers_to_mark { interface_id: integer, static_id: integer }[] The components whose parts are to be marked in use.
@@ -107,8 +109,9 @@ local in_use_updates = 500
 -- While something may be changing, every often-checked part is checked after each update, up to
 -- about this many an update.
 local most_alert_checks_per_update = 500
--- How many updates the list of often-checked parts is used for while nothing changes.
-local updates_between_lists_of_parts_checked_often = 10
+-- How many updates the list of often-checked parts is used for while nothing it depends on
+-- changes: only to notice that parts are no longer in use (see in_use_updates).
+local updates_between_lists_of_parts_checked_often = 50
 local most_changes_that_mark_in_use = 12
 local near_mouse_margin = 12
 local updates_between_checks_away_from_mouse = 8
@@ -247,20 +250,60 @@ local function mark_in_use(state, interface_id, static_id)
     end
 end
 
+---@param ids { interface_id: integer, static_id: integer }
+---@return string # Names a static component: "interface:static".
+local function container_key_of(ids)
+    return ids.interface_id .. ":" .. ids.static_id
+end
+
+-- Keeps a swapped part, also by the static component it's in.
+---@param state Swapping
+---@param key string
+---@param part SwappedPart
+local function remember_part(state, key, part)
+    if state.parts[key] == nil then
+        local container_key = container_key_of(part)
+        local keys = state.keys_by_container[container_key]
+        if keys == nil then
+            keys = {}
+            state.keys_by_container[container_key] = keys
+        end
+        keys[key] = true
+    end
+    state.parts[key] = part
+end
+
+---@param state Swapping
+---@param key string
+---@param part SwappedPart
+local function forget_part(state, key, part)
+    state.parts[key] = nil
+    local container_key = container_key_of(part)
+    local keys = state.keys_by_container[container_key]
+    if keys then
+        keys[key] = nil
+        if next(keys) == nil then
+            state.keys_by_container[container_key] = nil
+        end
+    end
+end
+
 -- Marks what this update's checks and walks found (see mark_in_use). Not when the game changed
 -- many rarely checked parts at once: then it's building things, like the whole HUD behind a
 -- loading screen, and nothing says they're showing.
 ---@param state Swapping
 local function mark_what_is_in_use(state)
     if state.changes_while_rarely_checked > 0 and state.changes_while_rarely_checked <= most_changes_that_mark_in_use then
-        state.checked_often_is_stale = true
         local in_use_until = state.watch.update_number + in_use_updates
         for _, container in ipairs(state.containers_to_mark) do
-            for _, part in pairs(state.parts) do
-                if part.interface_id == container.interface_id and part.static_id == container.static_id then
+            for key in pairs(state.keys_by_container[container_key_of(container)] or {}) do
+                local part = state.parts[key]
+                -- Only a part that wasn't in use changes how often it's checked.
+                if not part.in_use then
                     part.in_use = true
-                    part.in_use_until = math.max(part.in_use_until, in_use_until)
+                    state.checked_often_is_stale = true
                 end
+                part.in_use_until = math.max(part.in_use_until, in_use_until)
             end
         end
     end
@@ -372,6 +415,7 @@ local function swap_part(state, component, field, walk_kind)
         game_sprite_id = sprite_id,
         changing_image_name = changing_image_name,
         visible = is_showing,
+        follows_title = look.follows_title,
         changes_often = look.changes_often,
         checked_while_hidden = look.checked_while_hidden,
         in_use = interface_ids_in_use[component.interfaceID] or (known ~= nil and known.in_use),
@@ -385,7 +429,7 @@ local function swap_part(state, component, field, walk_kind)
     if look.changes_often then
         pcall(note_place, part, component)
     end
-    state.parts[key] = part
+    remember_part(state, key, part)
     state.checked_often_is_stale = true
 end
 
@@ -412,25 +456,48 @@ local function visit(component, component_type, walk_kind)
     end
 end
 
+-- Whether visit does anything for components of a type: the walks leave out the others.
+---@param component_type string
+---@return boolean
+local function is_visited_type(component_type)
+    return sprite_fields[component_type] ~= nil or recolourer.recolours_type(component_type)
+end
+
+-- Whether components of a type draw a sprite in a field.
+---@param component_type string
+---@param field string
+---@return boolean
+local function has_sprite_field(component_type, field)
+    local fields = sprite_fields[component_type]
+    if fields then
+        for _, sprite_field in ipairs(fields) do
+            if sprite_field == field then
+                return true
+            end
+        end
+    end
+    return false
+end
+
 -- What holds a swapped part's sprite, its component, and the sprite's ID as it is now, if they're
 -- still there.
 ---@param part SwappedPart
 ---@return (ui.Component|userdata|table)?, ui.Component?, integer?
 local function find(part)
     local component = component_fields.find(part)
-    local fields = component and sprite_fields[component.type]
-    if fields == nil then
+    if component == nil then
         return nil, nil, nil
     end
-    -- The game can reuse a component's IDs for another type of component, which has other fields.
-    for _, field in ipairs(fields) do
-        if field == part.field then
-            local holder = component_fields.holder(component, field)
-            local sprite_id = holder and holder.spriteID
-            if sprite_id ~= nil then
-                return holder, component, sprite_id
-            end
-        end
+    -- The game can reuse the IDs of a component it created for another type of component, which
+    -- has other fields. A static component keeps its type, so that isn't asked for.
+    local is_created = part.category_id ~= component_fields.static_category_id
+    if is_created and not has_sprite_field(component.type, part.field) then
+        return nil, nil, nil
+    end
+    local holder = component_fields.holder(component, part.field)
+    local sprite_id = holder and holder.spriteID
+    if sprite_id ~= nil then
+        return holder, component, sprite_id
     end
     return nil, nil, nil
 end
@@ -455,6 +522,55 @@ local function draw_changed_image(holder, component, part)
     end
 end
 
+---@param state Swapping
+---@param part SwappedPart
+---@param is_showing boolean
+local function note_showing(state, part, is_showing)
+    if is_showing ~= part.visible then
+        part.visible = is_showing
+        state.checked_often_is_stale = true
+    end
+end
+
+-- Notes whether a part shows and where it is, as far as anything depends on them: each is a read
+-- from the game, or several, at every check of every part.
+-- - Whether it shows decides how often a hover-prone part is checked. One believed hidden is asked
+--   at every check, so that its showing is noticed at once; one believed to show, only as often as
+--   where it is, as thinking so for a little too long just costs some checks. A part in use is
+--   checked after every update either way, and isn't asked.
+-- - A part whose image follows the window's title is asked at every check: its image is only
+--   worked out while it shows.
+-- - Where it is only matters for a showing hover-prone part, once the mouse comes near. Windows
+--   get moved and lists scrolled, so it's read again at every check for what's around the mouse,
+--   and every few checks for the rest.
+---@param state Swapping
+---@param part SwappedPart
+---@param component ui.Component
+local function note_showing_and_place(state, part, component)
+    local showing_decides_checks = part.changes_often and not part.in_use
+    -- (The debug tools tell what they print about a part by whether it shows.)
+    local is_asked_every_check = part.follows_title or events.enabled or (showing_decides_checks and not part.visible)
+    if is_asked_every_check then
+        note_showing(state, part, component.visibleGlobal)
+    end
+    if not part.visible or not part.changes_often then
+        return
+    end
+    part.checks_since_place = part.checks_since_place + 1
+    local place_is_due = part.left == nil or part.checks_since_place >= checks_between_places
+        or is_near_mouse(state, part, around_mouse_margin)
+    if not place_is_due then
+        return
+    end
+    part.checks_since_place = 0
+    if showing_decides_checks and not is_asked_every_check then
+        note_showing(state, part, component.visibleGlobal)
+    end
+    if part.visible then
+        pcall(note_place, part, component)
+    end
+end
+
 -- Swaps a part again if the game has given it a sprite since: the same one when it rebuilds it
 -- (like the tab bar when switching tabs), or another one when its state changes (like a button's
 -- hover sprite). Parts that are gone are forgotten; if their window opens again, the walk finds
@@ -469,7 +585,7 @@ local function swap_again_if_changed(state, key, part, is_between_updates, is_in
     local watch = state.watch
     local holder, component, sprite_id = find(part)
     if holder == nil or component == nil then
-        state.parts[key] = nil
+        forget_part(state, key, part)
         -- Parts the game created that are gone were likely built again under new IDs.
         if part.category_id ~= component_fields.static_category_id then
             interface_watcher.walk_container_soon(watch, part.interface_id, part.static_id)
@@ -479,19 +595,7 @@ local function swap_again_if_changed(state, key, part, is_between_updates, is_in
         end
         return false
     end
-    part.visible = component.visibleGlobal
-    -- Windows get moved and lists scrolled, so where the part is has to be read again. It only
-    -- matters once the mouse comes near, and it's several reads from the game: every check for
-    -- what's around the mouse, every few checks for the rest.
-    if part.visible and part.changes_often then
-        part.checks_since_place = part.checks_since_place + 1
-        local place_is_due = part.left == nil or part.checks_since_place >= checks_between_places
-            or is_near_mouse(state, part, around_mouse_margin)
-        if place_is_due then
-            part.checks_since_place = 0
-            pcall(note_place, part, component)
-        end
-    end
+    note_showing_and_place(state, part, component)
 
     if sprite_id == runtime_image_id then
         draw_changed_image(holder, component, part)
@@ -654,9 +758,6 @@ local function check_parts_under_mouse(state, is_between_updates)
             if part and is_near_mouse(state, part, near_mouse_margin) then
                 swap_again_if_changed(state, key, part, false)
                 checked = checked + 1
-                if part.visible then
-                    state.checked_often_is_stale = true
-                end
             end
         end
     end
@@ -668,10 +769,12 @@ end
 ---@param state Swapping
 local function check_parts_checked_every_update(state)
     local watch = state.watch
-    -- The list is made anew every few updates, and right away when parts were added or marked in
-    -- use, or while things are changing (which is when interfaces show and hide).
+    -- The list is made anew every few updates (parts stop being in use), and right away when
+    -- something it depends on changed: parts were added or marked in use, a part or an interface
+    -- showed or hid. Not more often: making it goes through every swapped part.
     local is_old = watch.update_number - state.checked_often_listed_at >= updates_between_lists_of_parts_checked_often
-    if state.checked_often_is_stale or is_old or interface_watcher.is_alert(watch) then
+    local interfaces_changed = watch.showing_changed_at > state.checked_often_listed_at
+    if state.checked_often_is_stale or is_old or interfaces_changed then
         list_parts_checked_often(state)
     end
     local checked = 0
@@ -822,7 +925,7 @@ function sprite_swapper.start(groups, colours, window_look)
     sprite_swapper.stop()
     collect_garbage_generationally()
     local drawn_colours = sprite_images.use(groups, colours or {}, window_look)
-    local watch = interface_watcher.start(subscription_name, visit)
+    local watch = interface_watcher.start(subscription_name, visit, is_visited_type)
     recolourer.start(groups, drawn_colours, function (component, walk_kind)
         interface_watcher.found_new_part(watch, component.interfaceID, component.staticID,
             component_fields.is_created(component), walk_kind)
@@ -830,6 +933,7 @@ function sprite_swapper.start(groups, colours, window_look)
     swapping = {
         watch = watch,
         parts = {},
+        keys_by_container = {},
         hot_until = {},
         in_turns = {},
         in_turns_index = 1,

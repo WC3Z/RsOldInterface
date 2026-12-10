@@ -126,14 +126,17 @@ loaded[7][1].visibleGlobal = true
 draw()
 assert(loaded[7][1].spriteID == -1, "content filled in during an update swapped before its first frame")
 
--- a big window's frame, hidden in the always-showing main interface, reset as the window opens
-for i = 10, 400 do loaded[5][i] = sprite(5, i, 100, false) end
+-- a big window's frame, hidden in an always-showing interface (like the main one), reset as the
+-- window opens
+local with_frame = { [0] = sprite(41, 0, 999, true) }
+for i = 1, 400 do with_frame[i] = sprite(41, i, 100, false) end
+load(41, with_frame)
 tick(40)
-assert(loaded[5][10].spriteID == -1, "hidden frame swapped ahead")
+assert(with_frame[1].spriteID == -1, "hidden frame swapped ahead")
 logic()
-for i = 10, 400 do loaded[5][i].spriteID = 100; loaded[5][i].visibleGlobal = true end
+for i = 1, 400 do with_frame[i].spriteID = 100; with_frame[i].visibleGlobal = true end
 draw()
-for i = 10, 400 do assert(loaded[5][i].spriteID == -1, "frame piece re-swapped before the window's first frame") end
+for i = 1, 400 do assert(with_frame[i].spriteID == -1, "frame piece re-swapped before the window's first frame") end
 
 -- a docked window's tab bar: the game builds its tabs again with new IDs when switching tabs
 local function tab(iface, static, dyn)
@@ -186,8 +189,8 @@ assert(card.rgb == 0x24211E, "card colour restored on stop")
 
 -- hidden text is checked every 10th update; showing text after every update
 swapper.start(groups.names(all_on))
-local hidden_label = { interfaceID = 5, staticID = 401, categoryID = -1, dynamicID = -1, type = ui.ComponentType.LABEL, visibleGlobal = false, rgb = 0xE3D7CF, content = "hidden" }
-loaded[5][401] = hidden_label
+local hidden_label = { interfaceID = 5, staticID = 11, categoryID = -1, dynamicID = -1, type = ui.ComponentType.LABEL, visibleGlobal = false, rgb = 0xE3D7CF, content = "hidden" }
+loaded[5][11] = hidden_label
 tick(60)
 assert(hidden_label.rgb == 0xA6C7D6, "hidden text recoloured")
 hidden_label.rgb = 0xE3D7CF
@@ -926,9 +929,9 @@ for _, handler in pairs(subs.KeyDown) do handler({}) end
 assert(updates_until_swapped_again(far_button) == 1, "after a key press: before the next frame, wherever the mouse is")
 -- a button that was hidden when last looked at comes to show without anything telling the plugin
 -- (a tab switched inside a window): hovering it is still caught before the next frame
-local tab_button = sprite(27, 2, 101, false)
+local tab_button = sprite(42, 1, 101, false)
 tab_button.xyGlobal, tab_button.width, tab_button.height = { x = 300, y = 400 }, 40, 20
-loaded[27][2] = tab_button
+load(42, { [0] = sprite(42, 0, 999, true), [1] = tab_button })
 tick(400)
 assert(tab_button.spriteID == -1, "the hidden button is swapped")
 tab_button.visibleGlobal = true
@@ -944,17 +947,17 @@ assert(hover_button.spriteID == -1, "hover sprite given between updates: swapped
 -- a button made of pieces side by side (the Trade window's Accept): the game gives them all their
 -- hover sprite at once, and the ends, away from the mouse over the middle, are swapped before that
 -- frame too
-local trade_button = { interfaceID = 27, staticID = 4, categoryID = -1, dynamicID = -1, type = ui.ComponentType.LAYER, visibleGlobal = true, children = {} }
+local trade_button = { interfaceID = 43, staticID = 0, categoryID = -1, dynamicID = -1, type = ui.ComponentType.LAYER, visibleGlobal = true, children = {} }
 function trade_button:IterateDynamicComponents(callback) for _, child in ipairs(self.children) do callback(child) end end
 local button_pieces = {}
 for index, left in ipairs({ 700, 725, 775 }) do
-  local piece = sprite(27, 4, 101, true)
+  local piece = sprite(43, 0, 101, true)
   piece.categoryID, piece.dynamicID = 0, index
   piece.xyGlobal, piece.width, piece.height = { x = left, y = 600 }, index == 2 and 50 or 25, 27
   button_pieces[index] = piece
 end
 trade_button.children = button_pieces
-loaded[27][4] = trade_button
+load(43, { [0] = trade_button })
 tick(400)
 assert(button_pieces[1].spriteID == -1 and button_pieces[3].spriteID == -1, "the button's pieces are swapped")
 mouse.x, mouse.y = 750, 610
@@ -979,11 +982,11 @@ end
 -- a recoloured panel the mouse is over gets its colour back before the next frame when the game
 -- sets its own again (as it does when the mouse comes over it or leaves); one elsewhere, within a
 -- few updates
-local hover_card = { interfaceID = 27, staticID = 3, categoryID = -1, dynamicID = -1, type = ui.ComponentType.RECTANGLE, visibleGlobal = true,
+local hover_card = { interfaceID = 44, staticID = 0, categoryID = -1, dynamicID = -1, type = ui.ComponentType.RECTANGLE, visibleGlobal = true,
   rgb = 0x24211E, xyGlobal = { x = 100, y = 300 }, width = 200, height = 80 }
-local far_card = { interfaceID = 27, staticID = 4, categoryID = -1, dynamicID = -1, type = ui.ComponentType.RECTANGLE, visibleGlobal = true,
+local far_card = { interfaceID = 44, staticID = 1, categoryID = -1, dynamicID = -1, type = ui.ComponentType.RECTANGLE, visibleGlobal = true,
   rgb = 0x24211E, xyGlobal = { x = 600, y = 300 }, width = 200, height = 80 }
-loaded[27][3], loaded[27][4] = hover_card, far_card
+load(44, { [0] = hover_card, [1] = far_card })
 tick(400)
 assert(hover_card.rgb == 0x152648 and far_card.rgb == 0x152648, "both cards recoloured")
 local function updates_until_recoloured(rectangle_component)
@@ -1006,6 +1009,7 @@ tick(1)
 assert(updates_until_recoloured(hover_card) <= 4, "after the mouse left")
 fresh_swapper.stop()
 Mouse = nil
+for iface = 42, 44 do loaded[iface] = nil end
 loaded[27] = nil
 
 -- once it's been quiet for a while, a window that opens right after the server sent something
@@ -1161,6 +1165,73 @@ assert(metrics_button.spriteID == -1, "RuneMetrics' other parts are swapped")
 assert(other_scrollbar.spriteID == -1, "a scrollbar elsewhere is swapped")
 fresh_swapper.stop()
 loaded[1588], loaded[40], names[109], id.Interface.TELEMETRY = nil, nil, nil, nil
+
+-- a static component keeps its type while its interface is loaded, so the walks don't ask the
+-- game for it again, leave out components of types the plugin changes nothing on, and don't ask
+-- whether a component that holds nothing shows
+local reads_of = {}
+local function counting(component, name)
+  reads_of[name] = { lookups = 0 }
+  local counts = reads_of[name]
+  local proxy = setmetatable({}, {
+    __index = function (_, field)
+      counts[field] = (counts[field] or 0) + 1
+      return component[field]
+    end,
+    __newindex = function (_, field, value) component[field] = value end,
+  })
+  return proxy, counts
+end
+-- All inside one layer: an interface's outermost components are looked at to tell whether it shows.
+local window_layer = layer(45, 0)
+local function inside_window(component)
+  component.parentStatic = window_layer
+  return component
+end
+local line = inside_window({ interfaceID = 45, staticID = 1, categoryID = -1, dynamicID = -1, type = ui.ComponentType.LINE, visibleGlobal = true })
+local counted_button, button_reads = counting(inside_window(sprite(45, 2, 101, true)), "button")
+local counted_frame, frame_reads = counting(inside_window(sprite(45, 3, 100, true)), "frame")
+load(45, { [0] = window_layer, [1] = line, [2] = counted_button, [3] = counted_frame })
+local get_component = ui.Interfaces.GetComponent
+local line_lookups = 0
+ui.Interfaces.GetComponent = function (self, iface, static, ...)
+  if iface == 45 and static == 1 then line_lookups = line_lookups + 1 end
+  return get_component(self, iface, static, ...)
+end
+fresh_swapper.start(groups.names(all_on))
+tick(400)
+assert(counted_button.spriteID == -1 and counted_frame.spriteID == -1, "the counted components are swapped")
+assert(line_lookups == 1, "a line is looked up once, to read the interface's tree, not " .. line_lookups)
+assert(button_reads.type == 1, "a static button's type is read once, not " .. tostring(button_reads.type))
+assert(frame_reads.type == 1, "and a frame piece's")
+local frame_showing_reads = frame_reads.visibleGlobal
+tick(100)
+assert(frame_reads.spriteID > 50, "the frame piece keeps being checked")
+assert(frame_reads.visibleGlobal == frame_showing_reads, "without asking whether it shows: nothing depends on that")
+-- and what the game changes is still swapped again before the next frame
+logic()
+counted_button.spriteID, counted_frame.spriteID = 102, 100
+draw()
+assert(counted_button.spriteID == -1 and counted_frame.spriteID == -1, "both swapped again before the next frame")
+fresh_swapper.stop()
+ui.Interfaces.GetComponent = get_component
+loaded[45] = nil
+
+-- the game reuses the IDs of a row it created for another type of component: the old part is
+-- forgotten without an error, and a sprite under those IDs later is swapped anew
+local reused_list = layer(46, 0)
+reused_list.children[1] = tab(46, 0, 1)
+load(46, { [0] = reused_list })
+fresh_swapper.start(groups.names(all_on))
+tick(10)
+assert(reused_list.children[1].spriteID == -1, "the row is swapped")
+reused_list.children[1] = { interfaceID = 46, staticID = 0, categoryID = 0, dynamicID = 1, type = ui.ComponentType.LABEL, visibleGlobal = true, rgb = 0x00FF00, content = "now text" }
+tick(100)
+reused_list.children[1] = tab(46, 0, 1)
+tick(20)
+assert(reused_list.children[1].spriteID == -1, "a sprite under the same IDs again is swapped")
+fresh_swapper.stop()
+loaded[46] = nil
 
 -- nothing above made the plugin print an error (but for the one asked for)
 assert(#errors == 1, "unexpected error: " .. tostring(errors[2]))

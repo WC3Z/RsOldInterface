@@ -54,10 +54,9 @@ end
 ---@param static_id integer
 ---@param callback fun(component: ui.Component, component_type: string)
 ---@param visible_only boolean?
----@param most_created integer? Visit at most this many of the components the game created inside it.
 ---@return boolean found Whether the interface has a component with this static ID.
 ---@return boolean visited Whether it was visited (it's visible, or visible_only wasn't asked).
-function interface_walker.visit_static(interface_id, static_id, callback, visible_only, most_created)
+function interface_walker.visit_static(interface_id, static_id, callback, visible_only)
     local component = ui.Interfaces:GetComponent(interface_id, static_id)
     if not component then
         return false, false
@@ -68,13 +67,8 @@ function interface_walker.visit_static(interface_id, static_id, callback, visibl
     local component_type = component.type
     callback(component, component_type)
     if collection_types[component_type] then
-        -- A table, not a number: the visiting of children's children counts down the same total.
-        local limit = nil
-        if most_created then
-            limit = { left = most_created }
-        end
         ---@cast component ui.ComponentCollection
-        component:IterateDynamicComponents(visitor_of_created(callback, limit))
+        component:IterateDynamicComponents(visitor_of_created(callback, nil))
     end
     return true, true
 end
@@ -145,10 +139,17 @@ function interface_walker.each_component(interface_id, callback, visible_only)
     return looked_up
 end
 
----@class StaticTree An interface's static components as a tree, which stays the same while it's loaded.
----@field order integer[] Static IDs, each parent before its children.
+-- An interface's static components as a tree, which stays the same while it's loaded, and so do
+-- their types: a static component is part of the interface's definition. So a walk doesn't have to
+-- ask the game for either, and the tree leaves out the components a walk has nothing to do with.
+---@class StaticTree
+---@field order integer[] The static IDs walks look at, each parent before its children: components that hold others (or can, see collection_types), and the rest if the caller visits their type.
 ---@field after integer[] For each place in `order`, the place after that component and everything inside it.
+---@field types string[] For each place in `order`, the component's type.
+---@field holds_others boolean[] For each place in `order`, whether other components sit inside it, or can.
+---@field is_visited boolean[] For each place in `order`, whether the caller visits components of its type.
 ---@field roots integer[] The static IDs with no parent in the interface.
+---@field static_count integer How many static components the interface has, left out ones too.
 
 -- The static ID of the component a component sits inside, if that's in the same interface. An
 -- interface's outermost components sit inside a component of another interface (the one their
@@ -165,19 +166,22 @@ local function parent_static_id(component, own_interface_id)
     return nil
 end
 
--- Reads how an interface's static components sit inside each other. A component whose parent
--- can't be told counts as a root.
+-- Reads how an interface's static components sit inside each other, and their types. A component
+-- whose parent can't be told counts as a root.
 ---@param interface_id integer
+---@param is_visited_type fun(component_type: string): boolean Whether the caller's visit does anything for components of a type.
 ---@return StaticTree
-function interface_walker.static_tree(interface_id)
+function interface_walker.static_tree(interface_id, is_visited_type)
     local static_ids = {}
     local parents = {}
+    local type_of = {}
     each_static_id(function (static_id)
         local component = ui.Interfaces:GetComponent(interface_id, static_id)
         if not component then
             return false
         end
         static_ids[#static_ids + 1] = static_id
+        type_of[static_id] = component.type
         local found, parent_id = pcall(parent_static_id, component, interface_id)
         if found and parent_id ~= nil and parent_id ~= static_id then
             parents[static_id] = parent_id
@@ -185,15 +189,11 @@ function interface_walker.static_tree(interface_id)
         return true
     end)
 
-    local is_static = {}
-    for _, id in ipairs(static_ids) do
-        is_static[id] = true
-    end
     local children = {}
     local roots = {}
     for _, id in ipairs(static_ids) do
         local parent_id = parents[id]
-        if parent_id ~= nil and is_static[parent_id] then
+        if parent_id ~= nil and type_of[parent_id] ~= nil then
             children[parent_id] = children[parent_id] or {}
             table.insert(children[parent_id], id)
         else
@@ -201,16 +201,24 @@ function interface_walker.static_tree(interface_id)
         end
     end
 
-    local order = {}
-    local after = {}
+    local order, after, types, holds_others, is_visited = {}, {}, {}, {}, {}
     local placed = {}
     local function place(id)
         if placed[id] then
             return
         end
         placed[id] = true
+        local component_type = type_of[id]
+        local holds = children[id] ~= nil or collection_types[component_type] == true
+        local visited = is_visited_type(component_type)
+        if not holds and not visited then
+            return
+        end
         local index = #order + 1
         order[index] = id
+        types[index] = component_type
+        holds_others[index] = holds
+        is_visited[index] = visited
         for _, child_id in ipairs(children[id] or {}) do
             place(child_id)
         end
@@ -223,11 +231,21 @@ function interface_walker.static_tree(interface_id)
     for _, id in ipairs(static_ids) do
         place(id)
     end
-    return { order = order, after = after, roots = roots }
+    return {
+        order = order,
+        after = after,
+        types = types,
+        holds_others = holds_others,
+        is_visited = is_visited,
+        roots = roots,
+        static_count = #static_ids,
+    }
 end
 
 -- Visits an interface's showing components, from a place in its tree, until the budget of lookups
--- runs out. A hidden static component is skipped along with every static component inside it.
+-- runs out. A hidden static component that holds others is skipped along with everything inside
+-- it. One that holds nothing is visited without asking whether it shows: the visit's own look at
+-- it costs less than that question, and mostly finds nothing to do.
 ---@param interface_id integer
 ---@param tree StaticTree
 ---@param callback fun(component: ui.Component, component_type: string)
@@ -236,7 +254,8 @@ end
 ---@return integer? next_index Where to carry on, or nil when the interface is done.
 ---@return integer looked_up
 function interface_walker.walk_showing(interface_id, tree, callback, index, budget)
-    local order, after = tree.order, tree.after
+    local order, after, types = tree.order, tree.after, tree.types
+    local holds_others, is_visited = tree.holds_others, tree.is_visited
     local looked_up = 0
     -- For the components the game created, which are looked up by the game handing them over.
     local function count_and_visit_created(component, component_type)
@@ -249,9 +268,16 @@ function interface_walker.walk_showing(interface_id, tree, callback, index, budg
         -- A static component is looked up here, so it's counted here, shown or not.
         local component = ui.Interfaces:GetComponent(interface_id, order[index])
         looked_up = looked_up + 1
-        if component and component.visibleGlobal then
-            local component_type = component.type
-            callback(component, component_type)
+        if component == nil then
+            index = after[index]
+        elseif not holds_others[index] then
+            callback(component, types[index])
+            index = index + 1
+        elseif component.visibleGlobal then
+            local component_type = types[index]
+            if is_visited[index] then
+                callback(component, component_type)
+            end
             if collection_types[component_type] then
                 ---@cast component ui.ComponentCollection
                 component:IterateDynamicComponents(visit_created)
@@ -260,6 +286,48 @@ function interface_walker.walk_showing(interface_id, tree, callback, index, budg
         else
             index = after[index]
         end
+    end
+    return index <= count and index or nil, looked_up
+end
+
+-- Visits an interface's components, hidden ones too, from a place in its tree, until the budget of
+-- lookups runs out.
+---@param interface_id integer
+---@param tree StaticTree
+---@param callback fun(component: ui.Component, component_type: string)
+---@param index integer Where in tree.order to start (1 for the whole interface).
+---@param budget number
+---@param most_created integer? Visit at most this many of the components the game created inside each static component.
+---@return integer? next_index Where to carry on, or nil when the interface is done.
+---@return integer looked_up
+function interface_walker.walk_everything(interface_id, tree, callback, index, budget, most_created)
+    local order, types, is_visited = tree.order, tree.types, tree.is_visited
+    local looked_up = 0
+    local function count_and_visit_created(component, component_type)
+        looked_up = looked_up + 1
+        callback(component, component_type)
+    end
+    -- A table, not a number: the visiting of children's children counts down the same total.
+    local limit = most_created and { left = most_created } or nil
+    local visit_created = visitor_of_created(count_and_visit_created, limit)
+    local count = #order
+    while index <= count and looked_up < budget do
+        local component = ui.Interfaces:GetComponent(interface_id, order[index])
+        looked_up = looked_up + 1
+        if component then
+            local component_type = types[index]
+            if is_visited[index] then
+                callback(component, component_type)
+            end
+            if collection_types[component_type] then
+                if limit then
+                    limit.left = most_created
+                end
+                ---@cast component ui.ComponentCollection
+                component:IterateDynamicComponents(visit_created)
+            end
+        end
+        index = index + 1
     end
     return index <= count and index or nil, looked_up
 end

@@ -37,7 +37,8 @@
 --   can't have been showing unchanged for long, what the others find may have been.
 --
 -- Hidden components are skipped with everything inside them, using each interface's tree of static
--- components (which stays the same while it's loaded).
+-- components (which stays the same while it's loaded). The tree also knows each static component's
+-- type, so the walks leave out the ones the caller has nothing to do with.
 --
 -- Why every ID is checked, instead of walking down from the main interface: the component an
 -- interface is mounted in doesn't list that interface among its children (IterateStaticComponents
@@ -181,6 +182,7 @@ end
 ---@class InterfaceWatch
 ---@field subscription_name string
 ---@field visit_as table<WalkKind, fun(component: ui.Component, component_type: string)> The caller's visit for each kind of walk.
+---@field is_visited_type fun(component_type: string): boolean Whether the caller's visit does anything for components of a type.
 ---@field update_number integer
 ---@field busy_until integer The update until which things count as happening (see showing_components_per_update).
 ---@field no_warm_until integer The update until which nothing stays warm (see most_shown_at_once_to_stay_warm).
@@ -190,6 +192,7 @@ end
 ---@field next_id_checked integer Where the check of the other interface IDs carries on.
 ---@field is_started boolean Whether before_frame has run: until then, everything loaded is new.
 ---@field loaded table<integer, boolean> The loaded interfaces, and whether they were showing when last checked.
+---@field showing_changed_at integer The update in which an interface was last found to have loaded, unloaded, shown or hidden.
 ---@field trees table<integer, StaticTree>
 ---@field closely_watched table<integer, WatchedInterface> The fresh and warm interfaces.
 ---@field showing_roots table<integer, table<integer, boolean>> Which of each interface's roots were showing when last checked.
@@ -202,8 +205,18 @@ end
 ---@field pass_position integer Where in the interface's tree the pass is.
 ---@field background_ids integer[]
 ---@field background_index integer
----@field background_static_id integer
----@field background_missing_in_a_row integer
+---@field background_position integer Where in the interface's tree the slow walk is.
+
+-- Notes whether a loaded interface is showing, or that it's no longer loaded (nil).
+---@param watch InterfaceWatch
+---@param interface_id integer
+---@param showing boolean?
+local function note_showing(watch, interface_id, showing)
+    if watch.loaded[interface_id] ~= showing then
+        watch.loaded[interface_id] = showing
+        watch.showing_changed_at = watch.update_number
+    end
+end
 
 -- Checks which of an interface's roots are showing.
 ---@param watch InterfaceWatch
@@ -314,7 +327,7 @@ end
 ---@param interface_id integer
 local function is_small(watch, interface_id)
     local tree = watch.trees[interface_id]
-    return tree ~= nil and interface_id ~= main_interface_id and #tree.order <= most_components_to_make_fresh
+    return tree ~= nil and interface_id ~= main_interface_id and tree.static_count <= most_components_to_make_fresh
 end
 
 -- A new showing part was found in an interface. If it's fresh it stays so for longer: while new
@@ -451,11 +464,12 @@ end
 ---@param interface_id integer
 ---@param is_start boolean Whether the plugin just started (everything loaded is new to it then).
 local function on_loaded(watch, interface_id, is_start)
-    watch.trees[interface_id] = interface_walker.static_tree(interface_id)
+    local tree = interface_walker.static_tree(interface_id, watch.is_visited_type)
+    watch.trees[interface_id] = tree
     watch.showing_roots[interface_id] = nil
     local showing = check_showing(watch, interface_id)
-    watch.loaded[interface_id] = showing
-    local looked_up = interface_walker.each_component(interface_id, watch.visit_as.now, false)
+    note_showing(watch, interface_id, showing)
+    local _, looked_up = interface_walker.walk_everything(interface_id, tree, watch.visit_as.now, 1, math.huge)
     if not is_start then
         make_fresh(watch, interface_id, "loaded")
         watch.closely_watched[interface_id].walked_at = watch.update_number
@@ -464,7 +478,7 @@ local function on_loaded(watch, interface_id, is_start)
         events.count("lookups in new interfaces", looked_up)
         if not is_start then
             events.opened(interface_id, showing and "loaded" or "loaded hidden",
-                string.format("%d components, %d roots", #watch.trees[interface_id].order, #watch.trees[interface_id].roots))
+                string.format("%d components, %d roots", tree.static_count, #tree.roots))
         end
     end
 end
@@ -505,7 +519,7 @@ local function check_loaded(watch, interface_id, is_start)
             on_loaded(watch, interface_id, is_start)
         end
     elseif watch.loaded[interface_id] ~= nil then
-        watch.loaded[interface_id] = nil
+        note_showing(watch, interface_id, nil)
         watch.trees[interface_id] = nil
         watch.showing_roots[interface_id] = nil
         watch.closely_watched[interface_id] = nil
@@ -555,7 +569,7 @@ local function find_loaded_and_shown(watch, is_start)
                     events.opened(interface_id, "shown", "")
                 end
             end
-            watch.loaded[interface_id] = showing
+            note_showing(watch, interface_id, showing)
         end
         if showing then
             showing_count = showing_count + 1
@@ -756,10 +770,6 @@ end
 ---@param watch InterfaceWatch
 local function continue_background_walk(watch)
     local looked_up = 0
-    local function visit(component, component_type)
-        looked_up = looked_up + 1
-        watch.visit_as.background(component, component_type)
-    end
     local started_walks = 0
     local budget = interface_watcher.is_busy(watch) and background_components_per_update or background_components_per_quiet_update
     while looked_up < budget do
@@ -775,21 +785,23 @@ local function continue_background_walk(watch)
             end
             table.sort(watch.background_ids)
             watch.background_index = 1
-            watch.background_static_id = 0
-            watch.background_missing_in_a_row = 0
+            watch.background_position = 1
         else
-            local found = interface_walker.visit_static(interface_id, watch.background_static_id, visit, false, most_created_in_background)
-            if found then
-                watch.background_missing_in_a_row = 0
-            else
-                watch.background_missing_in_a_row = watch.background_missing_in_a_row + 1
-                looked_up = looked_up + 1
+            local tree = watch.trees[interface_id]
+            local next_position = nil
+            if tree and watch.loaded[interface_id] ~= nil then
+                local walked
+                next_position, walked = interface_walker.walk_everything(interface_id, tree, watch.visit_as.background,
+                    watch.background_position, budget - looked_up, most_created_in_background)
+                looked_up = looked_up + walked
             end
-            watch.background_static_id = watch.background_static_id + 1
-            if watch.background_missing_in_a_row >= interface_walker.allowed_missing_ids then
+            if next_position then
+                watch.background_position = next_position
+            else
                 watch.background_index = watch.background_index + 1
-                watch.background_static_id = 0
-                watch.background_missing_in_a_row = 0
+                watch.background_position = 1
+                -- Moving on counts as a lookup, so a round over empty interfaces ends too.
+                looked_up = looked_up + 1
             end
         end
     end
@@ -820,9 +832,10 @@ end
 
 -- Starts counting the game's updates. Nothing is looked at until before_frame is called.
 ---@param subscription_name string
----@param visit fun(component: ui.Component, component_type: string, walk_kind: WalkKind) Called for each component a walk comes to, with its type (which the walk has read already).
+---@param visit fun(component: ui.Component, component_type: string, walk_kind: WalkKind) Called for each component a walk comes to, with its type (which the walk knows already).
+---@param is_visited_type fun(component_type: string): boolean Whether visit does anything for components of a type: the walks leave out the others.
 ---@return InterfaceWatch
-function interface_watcher.start(subscription_name, visit)
+function interface_watcher.start(subscription_name, visit, is_visited_type)
     ---@type InterfaceWatch
     local watch = {
         subscription_name = subscription_name,
@@ -832,6 +845,7 @@ function interface_watcher.start(subscription_name, visit)
             pass = function (component, component_type) visit(component, component_type, "pass") end,
             background = function (component, component_type) visit(component, component_type, "background") end,
         },
+        is_visited_type = is_visited_type,
         update_number = 0,
         busy_until = 150,
         alert_until = 150,
@@ -841,6 +855,7 @@ function interface_watcher.start(subscription_name, visit)
         next_id_checked = 0,
         is_started = false,
         loaded = {},
+        showing_changed_at = 0,
         trees = {},
         closely_watched = {},
         showing_roots = {},
@@ -853,8 +868,7 @@ function interface_watcher.start(subscription_name, visit)
         pass_position = 1,
         background_ids = {},
         background_index = 1,
-        background_static_id = 0,
-        background_missing_in_a_row = 0,
+        background_position = 1,
     }
     if main_interface_id then
         watch.remembered_containers[main_interface_id .. ":" .. plugin_windows_static_id] = {
