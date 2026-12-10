@@ -1,6 +1,6 @@
 {
     "name": "Old Interface",
-    "version": "0.4.2",
+    "version": "0.4.3",
     "contactEmailAddress": "wc3zrs@gmail.com",
     "requiredDependencies": {
         "prettyui": 6398181
