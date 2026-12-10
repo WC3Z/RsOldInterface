@@ -59,6 +59,50 @@ local function update_number()
     return watch and watch.update_number or 0
 end
 
+-- For how many updates after a packet or a key press, and after something happening in an
+-- interface, everything is checked after every update (interface_watcher's alert_updates and
+-- alert_updates_after_a_change).
+local alert_updates = 2
+local alert_updates_after_a_change = 15
+-- The update in which something last happened in each interface, as it was when the update before
+-- this one ended, and the update each interface last loaded or showed in.
+---@type table<integer, integer>, table<integer, integer>
+local interface_changed_before, interface_opened_at = {}, {}
+
+---@param interface_id integer
+---@return string
+local function interface_name(interface_id)
+    local found, name = pcall(id.Interface.FromID, interface_id)
+    return found and name or tostring(interface_id)
+end
+
+-- The game changed a part that's away from the mouse, and the check after the update found it.
+-- Tallies what made that check happen in this update. One found only because its turn came (every
+-- few updates) may have shown the game's sprite for a few frames: those are listed by interface,
+-- to tell whether checking just the interfaces where something happened lately misses much.
+---@param part SwappedPart
+---@param detail string What's known of a part found at its turn, to tell whether it could have been seen.
+local function tally_why_found(part, detail)
+    if watch == nil then
+        return
+    end
+    local update = watch.update_number
+    local changed_before = interface_changed_before[part.interface_id]
+    local why
+    if update - watch.packet_at <= alert_updates or update - watch.key_at <= alert_updates then
+        why = "soon after a packet or a key press"
+    elseif interface_opened_at[part.interface_id] == update then
+        why = "its interface loaded or showed in this update"
+    elseif changed_before and update - changed_before <= alert_updates_after_a_change then
+        why = "something happened in its interface lately"
+    elseif update <= watch.changing_until and part.interface_id == game_ids.interface_id("TOPLEVEL_V2") then
+        why = "in the main interface, while another changed"
+    else
+        why = "ITS TURN, in " .. interface_name(part.interface_id) .. " (" .. detail .. ")"
+    end
+    profile.tally("why changed parts away from the mouse were found", why)
+end
+
 ---@param interface_id integer
 ---@return boolean
 local function is_closely_watched(interface_id)
@@ -101,6 +145,7 @@ function events.started(new_watch)
     watch = new_watch
     stats_logged_at = 0
     swap_logged_at = {}
+    interface_changed_before, interface_opened_at = {}, {}
 end
 
 ---@param name string
@@ -241,6 +286,12 @@ function events.swapped_again(key, part, sprite_id, was_checked_every_update, wa
     if was_rebuilt then
         profile.rebuilt(part.interface_id)
     end
+    -- Near the mouse and in use are checked after every update as it is.
+    if not is_between_updates and not is_in_update and not part.near_mouse and not part.in_use then
+        tally_why_found(part, string.format("%s, %s, %s", part.visible and "showing" or "hidden",
+            was_checked_every_update and "checked often" or "checked in turns",
+            sprite_id == part.game_sprite_id and "same sprite again" or "another sprite"))
+    end
 end
 
 -- A colour is about to be changed.
@@ -266,6 +317,9 @@ end
 ---@param detail string
 function events.opened(interface_id, reason, detail)
     profile.opened(interface_id, reason, detail)
+    if reason == "loaded" or reason == "loaded hidden" or reason == "shown" then
+        interface_opened_at[interface_id] = update_number()
+    end
 end
 
 -- A remembered component was walked.
@@ -310,6 +364,77 @@ function events.frame(event, update, parts, visit)
     profile.frame(event, update, function () return benchmark_subjects(parts, visit) end)
 end
 
+-- Walks of interfaces watched closely that take at least this many lookups are looked into.
+local lookups_of_a_long_walk = 1000
+---@type table<integer, boolean>
+local long_walks_reported = {}
+local layer_types = {
+    [ui.ComponentType.LAYER] = true,
+    [ui.ComponentType.PANEL] = true,
+    [ui.ComponentType.GRID] = true,
+    [ui.ComponentType.PAGED_LAYER] = true,
+    [ui.ComponentType.GROUP_BOX] = true,
+}
+
+-- Counts what the game created inside a component, and how much of it is inside something hidden.
+---@param component ui.Component
+---@param counts { showing: integer, hidden_alone: integer, hidden_layers: integer, inside_hidden_layers: integer, kinds: table<string, integer> }
+---@param is_inside_hidden boolean
+local function count_created(component, counts, is_inside_hidden)
+    if not layer_types[component.type] then
+        return
+    end
+    component:IterateDynamicComponents(function (child)
+        local child_type = child.type
+        local is_layer = layer_types[child_type] == true
+        -- What kind each is: a walk reads a created component's type and then its sprite, and for
+        -- one that's swapped already (or draws no sprite) the sprite alone would do.
+        local kind = "type " .. tostring(child_type)
+        if child_type == ui.ComponentType.SPRITE then
+            kind = child.spriteID == component_fields.runtime_image_id and "sprites swapped or empty" or "sprites with a game sprite"
+        end
+        counts.kinds[kind] = (counts.kinds[kind] or 0) + 1
+        if is_inside_hidden then
+            counts.inside_hidden_layers = counts.inside_hidden_layers + 1
+        elseif child.visibleGlobal then
+            counts.showing = counts.showing + 1
+        elseif is_layer then
+            counts.hidden_layers = counts.hidden_layers + 1
+        else
+            counts.hidden_alone = counts.hidden_alone + 1
+        end
+        if is_layer then
+            count_created(child, counts, is_inside_hidden or not child.visibleGlobal)
+        end
+        return false
+    end)
+end
+
+-- Prints, once for each interface whose walk is long (the Bank's takes thousands of lookups), how
+-- much of what the game created in its showing static components is hidden: what's inside a
+-- hidden layer could be skipped with one look at the layer.
+local function report_long_walks()
+    for interface_id, watched in pairs(watch.closely_watched) do
+        if watched.lookups >= lookups_of_a_long_walk and not long_walks_reported[interface_id] then
+            long_walks_reported[interface_id] = true
+            local counts = { showing = 0, hidden_alone = 0, hidden_layers = 0, inside_hidden_layers = 0, kinds = {} }
+            interface_walker.each_component(interface_id, function (component)
+                if component.categoryID == component_fields.static_category_id then
+                    count_created(component, counts, false)
+                end
+            end, true)
+            print(string.format("[Old Interface] long walk: %s takes %d lookups; of what the game created in it, %d show, %d are hidden by themselves, %d are hidden layers with %d more inside them",
+                interface_name(interface_id), watched.lookups, counts.showing, counts.hidden_alone, counts.hidden_layers, counts.inside_hidden_layers))
+            local kinds = {}
+            for kind, count in pairs(counts.kinds) do
+                kinds[#kinds + 1] = string.format("%s %d", kind, count)
+            end
+            table.sort(kinds)
+            print(string.format("[Old Interface] long walk: %s by kind: %s", interface_name(interface_id), table.concat(kinds, ", ")))
+        end
+    end
+end
+
 ---@return integer[] # The interfaces that were showing when last checked.
 local function showing_interface_ids()
     local interface_ids = {}
@@ -340,6 +465,14 @@ function events.checked(parts, recoloured_count, current_watch)
     end
     if layout_pattern and update_number() % unstyled_interval == 0 then
         layout.report(parts, layout_pattern)
+    end
+    if profile.enabled then
+        report_long_walks()
+    end
+    profile.count("alert updates", watch.update_number <= watch.alert_until and 1 or 0)
+    profile.count("updates after something happened in an interface", watch.update_number <= watch.changing_until and 1 or 0)
+    for interface_id, changed_at in pairs(watch.interface_changed_at) do
+        interface_changed_before[interface_id] = changed_at
     end
     profile.after_update()
     stats.checks = stats.checks + 1

@@ -41,6 +41,9 @@ local current_update = 0
 ---@type table<integer, integer>
 local opened_at = {}
 local lines_left = { opened = 80, late = 30, long_frame = 200 }
+---@type table<string, table<string, integer>>
+local tallies = {}
+local most_names_in_tally = 30
 -- What was counted since the last frame started: the plugin's work in that frame.
 ---@type table<string, number>
 local frame_counts = {}
@@ -102,6 +105,34 @@ local function per_update(values, updates, format)
     return table.concat(texts, ", ")
 end
 
+-- Counts something under a heading, since the profile was switched on (the counts above are per
+-- update, which says little about what's rare).
+---@param heading string
+---@param name string
+function profile.tally(heading, name)
+    if not profile.enabled then
+        return
+    end
+    local by_name = tallies[heading] or {}
+    tallies[heading] = by_name
+    by_name[name] = (by_name[name] or 0) + 1
+end
+
+local function print_tallies()
+    for heading, by_name in pairs(tallies) do
+        local names = {}
+        for name in pairs(by_name) do
+            names[#names + 1] = name
+        end
+        table.sort(names, function (a, b) return by_name[a] > by_name[b] end)
+        local texts = {}
+        for index = 1, math.min(#names, most_names_in_tally) do
+            texts[#texts + 1] = string.format("%s %d", names[index], by_name[names[index]])
+        end
+        print(string.format("%s%s (since the start): %s", prefix, heading, table.concat(texts, "; ")))
+    end
+end
+
 local function report()
     local updates = math.max(1, current_update - reported_at)
     reported_at = current_update
@@ -112,6 +143,7 @@ local function report()
     long_frames = 0
     long_frames_freeing_memory = 0
     print(string.format("%sgarbage, KB per update: %s", prefix, per_update(garbage_kb, updates, "%s %.1f")))
+    print_tallies()
     garbage_kb = {}
     counts = {}
     frames = 0
@@ -452,6 +484,26 @@ local function benchmark_tests(subjects)
             end
             for _ = 1, iterations do
                 local _ = ui.Interfaces:GetComponent(ids.interface_id, ids.static_id)
+            end
+            return iterations
+        end },
+        -- The interface is asked for once, then its components from it (as the game's
+        -- documentation suggests for many lookups in one interface).
+        { name = "GetComponent from its interface (static)", run = function ()
+            local ids = subjects.static
+            local interface = ids and ui.Interfaces:GetInterface(ids.interface_id)
+            if not interface then
+                return nil
+            end
+            local found, component = pcall(function () return interface:GetComponent(ids.static_id) end)
+            local is_same = found and component ~= nil and component.interfaceID == ids.interface_id and component.staticID == ids.static_id
+            print(string.format("%sbenchmark: an interface's own GetComponent %s", prefix,
+                is_same and "gives the same component" or "does NOT give the same component: " .. tostring(component)))
+            if not is_same then
+                return nil
+            end
+            for _ = 1, iterations do
+                local _ = interface:GetComponent(ids.static_id)
             end
             return iterations
         end },

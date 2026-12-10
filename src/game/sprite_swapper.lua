@@ -76,8 +76,8 @@ local runtime_image_id = component_fields.runtime_image_id
 ---@field updates_between_alert_checks integer How many updates apart each often-checked part is checked while alert: 1 unless there are very many.
 ---@field changes_while_rarely_checked integer How many rarely checked parts the game changed this update (see mark_in_use).
 ---@field containers_to_mark { interface_id: integer, static_id: integer }[] The components whose parts are to be marked in use.
----@field times_reset table<string, integer> How often the game gave each part (by its key) its own sprite back.
----@field checked_in_updates table<string, boolean> The parts the game keeps giving their sprite back, which are checked in every update too (see check_parts_in_update).
+---@field reset_at table<string, integer> The update in which the game last gave each part (by its key) its own sprite back.
+---@field checked_in_updates table<string, integer> The update until which each of the parts is checked in updates: the parts the game keeps giving their sprite back, which are checked in every update too (see check_parts_in_update).
 ---@field mouse_x number? Where the mouse is, if that can be told.
 ---@field mouse_y number?
 
@@ -97,7 +97,13 @@ local in_turns_per_quiet_update = 50
 local hot_updates = 10
 -- How often the game has to give a part its own sprite back before it's also checked in every
 -- update (see check_parts_in_update).
-local resets_to_check_in_updates = 2
+-- How close together (in updates) the game has to give a part its own sprite back twice for the
+-- part to be checked in every update too, and for how long it then is (see check_parts_in_update).
+-- Not for good: the game gives every part of the HUD its sprite back when it hides and shows it
+-- (opening the world map, a loading screen), and after two of those every swapped part was checked
+-- in every update until the plugin was restarted.
+local updates_between_repeated_resets = 100
+local updates_checked_in_updates = 500
 -- The game changes a showing button's sprite when the mouse comes over it or leaves, which has to
 -- be undone before the next frame, so parts near the mouse are checked after every update. The
 -- rest change far more rarely, and are checked every few updates, each in its own turn; all of
@@ -195,19 +201,20 @@ local function is_near_mouse(state, part, margin)
 end
 
 -- Whether a part that's checked often is checked after this update (see near_mouse_margin): all
--- of them while something may be happening (the server sent something, a key was pressed, or
--- something opened or was rebuilt); otherwise parts in use, a window's frame every other
--- update, and the others when the mouse is near, or just left, or it's their turn.
+-- of them while something may be happening anywhere (the server sent something or a key was
+-- pressed), and all of an interface's after something opened or was rebuilt in it (see
+-- interface_watcher.is_alert_in); otherwise parts in use, a window's frame every other update, and
+-- the others when the mouse is near, or just left, or it's their turn.
 ---@param state Swapping
 ---@param part SwappedPart
 ---@return boolean
 local function is_due_after_update(state, part)
     local update_number = state.watch.update_number
-    local is_alert = interface_watcher.is_alert(state.watch)
     -- Parts in use are ones whose hover can't be told from where the mouse is.
     if part.in_use then
         return true
     end
+    local is_alert = interface_watcher.is_alert_in(state.watch, part.interface_id)
     if part.checked_while_hidden then
         -- (Looking only at the static component a hidden piece is in, and at the piece once that
         -- shows, was tried: big windows' tabs flashed now and then.)
@@ -278,6 +285,7 @@ end
 ---@param part SwappedPart
 local function forget_part(state, key, part)
     state.parts[key] = nil
+    state.reset_at[key] = nil
     local container_key = container_key_of(part)
     local keys = state.keys_by_container[container_key]
     if keys then
@@ -341,11 +349,12 @@ end
 ---@param state Swapping
 ---@param key string
 local function note_reset(state, key)
-    local times_reset = (state.times_reset[key] or 0) + 1
-    state.times_reset[key] = times_reset
-    if times_reset >= resets_to_check_in_updates then
-        state.checked_in_updates[key] = true
+    local update_number = state.watch.update_number
+    local reset_before_at = state.reset_at[key]
+    if reset_before_at and update_number - reset_before_at <= updates_between_repeated_resets then
+        state.checked_in_updates[key] = update_number + updates_checked_in_updates
     end
+    state.reset_at[key] = update_number
 end
 
 -- Swaps one part of a component the walk came to, if it shows a sprite the look has an image for.
@@ -386,6 +395,12 @@ local function swap_part(state, component, field, walk_kind)
         -- The game changed a part the plugin had swapped, and the walk got to it before the check
         -- did. It may be one the game sets every frame, and if it was only checked in turns, it's
         -- in use.
+        -- As when a check finds it (see swap_again_if_changed): away from the mouse, it's the game
+        -- doing something in that interface.
+        local is_new_activity = state.hot_until[key] == nil and not known.near_mouse and not known.in_use
+        if is_new_activity then
+            interface_watcher.parts_changed_in(state.watch, known.interface_id)
+        end
         state.hot_until[key] = state.watch.update_number + hot_updates
         if not is_checked_every_update(state.watch, known) then
             mark_in_use(state, known.interface_id, known.static_id)
@@ -618,6 +633,13 @@ local function swap_again_if_changed(state, key, part, is_between_updates, is_in
         if was_rebuilt then
             interface_watcher.walk_container_soon(watch, part.interface_id, part.static_id)
         end
+        -- A change away from the mouse (and not one of those the game keeps making) is the game
+        -- doing something in that interface, like a list being scrolled: more follows there.
+        local is_new_activity = not is_between_updates and not is_in_update and not was_hot
+            and not part.near_mouse and not part.in_use
+        if is_new_activity then
+            interface_watcher.parts_changed_in(watch, part.interface_id)
+        end
         if sprite_id == part.game_sprite_id then
             note_reset(state, key)
         end
@@ -642,14 +664,18 @@ end
 -- update that frame shows, and then the game's sprite showed for that one frame.
 ---@param state Swapping
 local function check_parts_in_update(state)
-    for key in pairs(state.checked_in_updates) do
+    local checked = 0
+    for key, checked_until in pairs(state.checked_in_updates) do
         local part = state.parts[key]
-        if part == nil then
+        if part == nil or checked_until < state.watch.update_number then
             state.checked_in_updates[key] = nil
-            state.times_reset[key] = nil
         else
             swap_again_if_changed(state, key, part, false, true)
+            checked = checked + 1
         end
+    end
+    if events.enabled then
+        events.count("parts checked in updates", checked)
     end
 end
 
@@ -884,6 +910,9 @@ local function before_frame(event)
 
     interface_watcher.before_frame(watch)
     if not events.skips("every-update checks") then
+        -- Hot parts before this frame too, not just the ones between updates: one the game keeps
+        -- setting needn't be near the mouse, or in an interface where something else happened.
+        check_hot_parts(state)
         check_parts_checked_every_update(state)
     end
     if not events.skips("in-turn checks") then
@@ -895,7 +924,10 @@ local function before_frame(event)
     end
     mark_what_is_in_use(state)
     if not events.skips("colour checks") then
-        recolourer.recolour_changed(watch.update_number, not interface_watcher.is_alert(watch), state.mouse_x, state.mouse_y)
+        local is_quiet = not interface_watcher.is_alert(watch) and not interface_watcher.is_changing(watch)
+        recolourer.recolour_changed(watch.update_number, is_quiet, function (interface_id)
+            return interface_watcher.is_alert_in(watch, interface_id)
+        end, state.mouse_x, state.mouse_y)
     end
     if events.enabled then
         events.checked(state.parts, recolourer.count(), watch)
@@ -947,7 +979,7 @@ function sprite_swapper.start(groups, colours, window_look)
         checked_often_is_stale = true,
         changes_while_rarely_checked = 0,
         containers_to_mark = {},
-        times_reset = {},
+        reset_at = {},
         checked_in_updates = {},
         mouse_x = nil,
         mouse_y = nil,

@@ -61,11 +61,12 @@ local interface_watcher = {}
 -- for long; what the others find may have been.
 ---@alias WalkKind "now"|"warm"|"pass"|"background"
 
--- The pass over everything showing: enough to get round in a fraction of a second while things
--- are happening (something loaded, showed, was rebuilt, or new parts were found), and a quarter
--- of that once it's been quiet for a few seconds. Every lookup costs time and leaves garbage for
--- Lua to free, and most of the time nothing changes.
-local showing_components_per_update = 600
+-- The pass over everything showing: enough to get round in under half a second while things are
+-- happening (something loaded, showed, was rebuilt, or new parts were found), and a third of that
+-- once it's been quiet for a few seconds. Every lookup costs time and leaves garbage for Lua to
+-- free, and most of the time nothing changes. (At twice this it was the plugin's biggest job
+-- while windows were being used, and found something every few minutes.)
+local showing_components_per_update = 300
 local showing_components_per_quiet_update = 100
 local busy_updates = 50
 -- The slow walk over everything, and while it's quiet.
@@ -79,9 +80,15 @@ local background_components_per_quiet_update = 25
 -- - a hidden interface is checked for showing every other update.
 -- What opens without the server or a key (a click the game handles by itself) can so be noticed an
 -- update late, or a few if it's the first time that interface loads.
-local alert_updates = 3
--- And for this many after something loaded, showed, was rebuilt or a key was pressed: what the
--- game builds because of it follows over the next updates.
+-- (Measured in game: what the server caused was found in the update of the packet or one of the
+-- two after, never later.)
+local alert_updates = 2
+-- And for this many after something loaded, showed or was rebuilt, what the game builds because
+-- of it follows over the next updates. So loading and showing stay looked for in full that long,
+-- and what's swapped in the interface it happened in stays checked after every update (see
+-- is_alert_in). Not what's in the other interfaces: measured in game, what followed elsewhere was
+-- nearly all in the main interface (a window's frame and tabs are there, its content in an
+-- interface of its own), so that one is checked along with whichever changed.
 local alert_updates_after_a_change = 15
 local updates_between_checks_of_loaded_interfaces = 8
 local updates_to_check_every_interface_id = 16
@@ -186,7 +193,11 @@ end
 ---@field update_number integer
 ---@field busy_until integer The update until which things count as happening (see showing_components_per_update).
 ---@field no_warm_until integer The update until which nothing stays warm (see most_shown_at_once_to_stay_warm).
----@field alert_until integer The update until which loading and showing are looked for in full (see alert_updates).
+---@field alert_until integer The update until which loading and showing are looked for in full, and everything swapped is checked after every update (see alert_updates).
+---@field changing_until integer The update until which something counts as having happened lately in some interface (see alert_updates_after_a_change).
+---@field packet_at integer The update in which something last arrived from the server.
+---@field key_at integer The update in which a key was last pressed.
+---@field interface_changed_at table<integer, integer> The update in which something last happened in each interface (see stay_busy).
 ---@field was_loaded table<integer, boolean> The interface IDs that were loaded at some point.
 ---@field was_loaded_ids integer[] The same, as a list.
 ---@field next_id_checked integer Where the check of the other interface IDs carries on.
@@ -264,8 +275,9 @@ end
 ---@param interface_id integer
 local function stay_busy(watch, interface_id)
     if not follows_mouse_ids[interface_id] then
+        watch.interface_changed_at[interface_id] = watch.update_number
         watch.busy_until = watch.update_number + busy_updates
-        watch.alert_until = math.max(watch.alert_until, watch.update_number + alert_updates_after_a_change)
+        watch.changing_until = watch.update_number + alert_updates_after_a_change
     end
 end
 
@@ -280,23 +292,61 @@ local function stay_busy_unless_remembered(watch, interface_id, static_id)
     end
 end
 
--- The player pressed a key: what the game does about it follows within a few updates.
+-- The player pressed a key: what the game does about it follows within a few updates, as with
+-- something from the server. Most key presses open nothing (an ability, the camera, typing, and a
+-- held key counts again and again), so a press by itself doesn't count as something happening:
+-- what it opens or changes does, once it's found.
 ---@param watch InterfaceWatch
 function interface_watcher.player_did_something(watch)
-    watch.busy_until = watch.update_number + busy_updates
-    watch.alert_until = math.max(watch.alert_until, watch.update_number + alert_updates_after_a_change)
+    watch.key_at = watch.update_number
+    watch.alert_until = math.max(watch.alert_until, watch.update_number + alert_updates)
 end
 
 -- Something arrived from the server: what the game does about it follows within a few updates.
 ---@param watch InterfaceWatch
 local function become_alert(watch)
+    watch.packet_at = watch.update_number
     watch.alert_until = math.max(watch.alert_until, watch.update_number + alert_updates)
+    if events.enabled then
+        events.count("packets from the server", 1)
+    end
 end
 
 ---@param watch InterfaceWatch
----@return boolean # Whether something may be about to open (see alert_updates).
+---@return boolean # Whether something may be changing anywhere: the server sent something or a key was pressed (see alert_updates).
 function interface_watcher.is_alert(watch)
     return watch.update_number <= watch.alert_until
+end
+
+---@param watch InterfaceWatch
+---@return boolean # Whether something happened in some interface lately (see alert_updates_after_a_change).
+function interface_watcher.is_changing(watch)
+    return watch.update_number <= watch.changing_until
+end
+
+-- Whether what's swapped in an interface is checked after every update: while alert, and after
+-- something happened in it, or in any interface if it's the main one.
+---@param watch InterfaceWatch
+---@param interface_id integer
+---@return boolean
+function interface_watcher.is_alert_in(watch, interface_id)
+    if watch.update_number <= watch.alert_until then
+        return true
+    end
+    if interface_id == main_interface_id and watch.update_number <= watch.changing_until then
+        return true
+    end
+    local changed_at = watch.interface_changed_at[interface_id]
+    return changed_at ~= nil and watch.update_number - changed_at <= alert_updates_after_a_change
+end
+
+-- The caller found that the game changed swapped parts in an interface, with nothing to say why
+-- (not the mouse over them): more changes tend to follow there, so what's swapped in it is checked
+-- after every update for a while. Nothing opened or was rebuilt, so that isn't looked for.
+---@param watch InterfaceWatch
+---@param interface_id integer
+function interface_watcher.parts_changed_in(watch, interface_id)
+    watch.interface_changed_at[interface_id] = watch.update_number
 end
 
 ---@param watch InterfaceWatch
@@ -490,7 +540,8 @@ end
 local function is_due_for_showing_check(watch, interface_id, was_showing)
     local tree = watch.trees[interface_id]
     -- What follows the mouse shows and hides too fast for a check every few updates to tell.
-    if tree == nil or follows_mouse_ids[interface_id] or always_fresh_ids[interface_id] or interface_watcher.is_alert(watch) then
+    if tree == nil or follows_mouse_ids[interface_id] or always_fresh_ids[interface_id]
+        or interface_watcher.is_alert(watch) or interface_watcher.is_changing(watch) then
         return true
     end
     -- With several roots, one can show while another already does: as for a hidden interface.
@@ -532,7 +583,7 @@ end
 ---@param is_start boolean
 local function find_loaded(watch, is_start)
     local last_id = interface_walker.last_interface_id
-    if is_start or interface_watcher.is_alert(watch) then
+    if is_start or interface_watcher.is_alert(watch) or interface_watcher.is_changing(watch) then
         for interface_id = 0, last_id do
             check_loaded(watch, interface_id, is_start)
         end
@@ -849,6 +900,10 @@ function interface_watcher.start(subscription_name, visit, is_visited_type)
         update_number = 0,
         busy_until = 150,
         alert_until = 150,
+        changing_until = -1,
+        packet_at = 0,
+        key_at = 0,
+        interface_changed_at = {},
         no_warm_until = -1,
         was_loaded = {},
         was_loaded_ids = {},

@@ -41,6 +41,7 @@ local skin_coloured_fields = {
 ---@field near_mouse boolean Whether the mouse was near it at the last update.
 ---@field checks_since_place integer How many times it was looked at since its place was last read.
 ---@field hot_until integer The update until which it's checked after every update (see hot_updates).
+---@field set_back_at integer The update in which the game was last found to have set it back.
 
 -- Hidden recoloured colours are only checked every this many updates: they can't flash. Each in
 -- its own turn, so the work is spread evenly over the updates.
@@ -48,11 +49,17 @@ local hidden_check_interval = 10
 -- While it's quiet (nothing from the server, opened, rebuilt or pressed for a few updates), showing ones
 -- are checked every few updates, each in its own turn, and hidden ones more rarely still.
 local quiet_check_interval = 4
--- A colour that was set back since it was recoloured is checked after every update for this long
--- (ten seconds), whatever the rest are doing: the same component is set back again and again (a
--- plugin redrawing its window every game tick), and waiting for its turn showed the plugin's own
--- colour for a few frames each time.
+-- A colour that keeps being set back after it was recoloured is checked after every update for
+-- this long (ten seconds), whatever the rest are doing: a plugin redrawing its window every game
+-- tick sets the same component back again and again, and waiting for its turn showed the plugin's
+-- own colour for a few frames each time.
 local hot_updates = 500
+-- Set back twice within this many updates is "keeps being set back". Once isn't: switching a tab
+-- sets every text in a window back once, and checking all of those after every update for ten
+-- seconds was a good part of the plugin's work while windows were being used.
+local updates_between_repeated_set_backs = 100
+-- A set_back_at from long enough ago not to count.
+local never_set_back = -1000000
 local near_mouse_margin = 12
 local checks_between_places = 4
 -- A multiple of hidden_check_interval (see hidden_keys_by_turn).
@@ -154,6 +161,16 @@ local function look_colour_of(component, game_rgb, is_text, is_button_label)
     return look_rgb
 end
 
+-- The game set a recoloured colour back to its own. One it keeps doing that to becomes hot.
+---@param colour RecolouredColour
+---@param update_number integer
+local function note_set_back(colour, update_number)
+    if update_number - colour.set_back_at <= updates_between_repeated_set_backs then
+        colour.hot_until = update_number + hot_updates
+    end
+    colour.set_back_at = update_number
+end
+
 ---@param component ui.Component
 ---@param field string
 ---@return integer?
@@ -224,7 +241,7 @@ function recolourer.recolour(component, component_type, walk_kind)
         return
     end
     if known then
-        known.hot_until = current_update + hot_updates
+        note_set_back(known, current_update)
     end
     if events.enabled then
         events.recolouring(component, field, game_rgb, look_rgb)
@@ -259,8 +276,8 @@ function recolourer.recolour(component, component_type, walk_kind)
         turn = known and known.turn or colours_made,
         near_mouse = false,
         checks_since_place = 0,
-        -- Found set back by a walk: the component is one that gets set back.
         hot_until = known and known.hot_until or -1,
+        set_back_at = known and known.set_back_at or never_set_back,
     }
     if is_showing then
         pcall(note_place, recoloured[key], component)
@@ -319,7 +336,7 @@ local function check(key, colour, update_number)
     if look_rgb and write_colour(component, colour.field, look_rgb) then
         colour.game_rgb = game_rgb
         colour.applied_rgb = look_rgb
-        colour.hot_until = update_number + hot_updates
+        note_set_back(colour, update_number)
     end
     return true
 end
@@ -342,10 +359,11 @@ end
 -- are kept on lists of their own, so that an update doesn't have to go through every recoloured
 -- colour; the lists are made anew when a colour is added, shows or hides.
 ---@param update_number integer
----@param is_quiet boolean Whether nothing is likely to be changing (see interface_watcher.is_alert).
+---@param is_quiet boolean Whether nothing is likely to be changing anywhere (see interface_watcher.is_alert and is_changing).
+---@param is_alert_in fun(interface_id: integer): boolean Whether something may be changing in an interface (see interface_watcher.is_alert_in).
 ---@param mouse_x number? Where the mouse is, if that can be told.
 ---@param mouse_y number?
-function recolourer.recolour_changed(update_number, is_quiet, mouse_x, mouse_y)
+function recolourer.recolour_changed(update_number, is_quiet, is_alert_in, mouse_x, mouse_y)
     current_update = update_number
     if lists_are_stale then
         list_colours()
@@ -358,10 +376,17 @@ function recolourer.recolour_changed(update_number, is_quiet, mouse_x, mouse_y)
             -- leaves, so the ones near the mouse are looked at after every update.
             local was_near = colour.near_mouse
             colour.near_mouse = is_near_mouse(colour, mouse_x, mouse_y)
-            local is_its_turn = not is_quiet or (update_number + colour.turn) % quiet_check_interval == 0
+            -- Each in its own turn, or all of an interface's while something may be changing in it.
+            local is_alert = not is_quiet and is_alert_in(colour.interface_id)
+            local is_its_turn = is_alert or (update_number + colour.turn) % quiet_check_interval == 0
             local is_hot = colour.hot_until >= update_number
             if (is_its_turn or is_hot or colour.near_mouse or was_near) and check(key, colour, update_number) then
                 checked = checked + 1
+                if events.enabled then
+                    local why = is_hot and "kept being set back" or (colour.near_mouse or was_near) and "near the mouse"
+                        or is_alert and "all in its interface, while alert" or "its turn"
+                    events.count("colours checked: " .. why, 1)
+                end
             end
         end
     end
@@ -373,6 +398,9 @@ function recolourer.recolour_changed(update_number, is_quiet, mouse_x, mouse_y)
             local colour = recoloured[key]
             if colour and check(key, colour, update_number) then
                 checked = checked + 1
+                if events.enabled then
+                    events.count("colours checked: hidden", 1)
+                end
             end
         end
     end

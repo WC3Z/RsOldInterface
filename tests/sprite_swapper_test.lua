@@ -762,15 +762,37 @@ local stats_panel = rectangle(34, 0, nil, 0x24211E)
 load(34, { [0] = stats_panel })
 tick(400)
 assert(stats_panel.rgb == 0x152648, "the game's panel is recoloured")
+-- set back once (as when a tab is switched) doesn't make it one of those: it's still only checked
+-- in its turn
+tick(30)
+logic()
+stats_panel.rgb = 0x24211E
+draw()
+tick(8)
+assert(stats_panel.rgb == 0x152648, "set back once: recoloured again within a few updates")
+local panel_checks = 0
+local panel_colour = stats_panel.rgb
+loaded[34][0] = setmetatable({}, {
+  __index = function (_, field)
+    if field == "rgb" then panel_checks = panel_checks + 1 end
+    return stats_panel[field]
+  end,
+  __newindex = function (_, field, value) stats_panel[field] = value end,
+})
+tick(200)
+assert(panel_checks < 120, "and then not checked after every update, but " .. panel_checks .. " times in 200")
+loaded[34][0] = stats_panel
+assert(stats_panel.rgb == panel_colour, "it kept its colour meanwhile")
+tick(150)
 local caught_before_frame = 0
-for _ = 1, 6 do
+for _ = 1, 8 do
   tick(30)
   logic()
   stats_panel.rgb = 0x24211E
   draw()
   if stats_panel.rgb == 0x152648 then caught_before_frame = caught_before_frame + 1 end
 end
-assert(caught_before_frame >= 5, "set back again and again: recoloured before the next frame from the second time on, not " .. caught_before_frame .. " of 6")
+assert(caught_before_frame >= 6, "set back again and again: recoloured before the next frame from the third time on, not " .. caught_before_frame .. " of 8")
 plugin_swapper.stop()
 loaded[1477] = nil
 loaded[34] = nil
@@ -1066,6 +1088,25 @@ tick(30)
 window_piece.spriteID = 101
 logic()
 assert(window_piece.spriteID == -1, "given its sprite back again: swapped back in that update, before any frame")
+-- but not for good: once the game has left it alone for a while it's no longer checked in
+-- updates, nor is one that only got its sprite back now and then (the whole HUD does, whenever
+-- the world map opens)
+tick(700)
+window_piece.spriteID = 101
+logic()
+assert(window_piece.spriteID == 101, "left alone for a while: no longer checked in updates")
+tick(10)
+assert(window_piece.spriteID == -1, "but still swapped again before a frame")
+for _ = 1, 3 do
+  tick(300)
+  window_piece.spriteID = 101
+  tick(10)
+end
+tick(300)
+window_piece.spriteID = 101
+logic()
+assert(window_piece.spriteID == 101, "given its sprite back now and then: not checked in updates")
+tick(10)
 fresh_swapper.stop()
 loaded[28], loaded[29], loaded[30] = nil, nil, nil
 
@@ -1208,7 +1249,9 @@ local frame_showing_reads = frame_reads.visibleGlobal
 tick(100)
 assert(frame_reads.spriteID > 50, "the frame piece keeps being checked")
 assert(frame_reads.visibleGlobal == frame_showing_reads, "without asking whether it shows: nothing depends on that")
--- and what the game changes is still swapped again before the next frame
+-- and what the game changes, after something from the server, is still swapped again before the
+-- next frame
+packet()
 logic()
 counted_button.spriteID, counted_frame.spriteID = 102, 100
 draw()
@@ -1232,6 +1275,83 @@ tick(20)
 assert(reused_list.children[1].spriteID == -1, "a sprite under the same IDs again is swapped")
 fresh_swapper.stop()
 loaded[46] = nil
+
+-- after something happened in one interface, its parts are checked after every update for a
+-- while; the parts of other interfaces stay on their turns
+local function counting_sprite_reads(component)
+  local counts = { reads = 0 }
+  return setmetatable({}, {
+    __index = function (_, field)
+      if field == "spriteID" then counts.reads = counts.reads + 1 end
+      return component[field]
+    end,
+    __newindex = function (_, field, value) component[field] = value end,
+  }), counts
+end
+local rebuilt_button = sprite(47, 0, 101, true)
+local beside_it, beside_reads = counting_sprite_reads(sprite(47, 1, 101, true))
+local elsewhere_button, elsewhere_reads = counting_sprite_reads(sprite(48, 0, 101, true))
+load(47, { [0] = rebuilt_button, [1] = beside_it })
+local more_elsewhere = {}
+for static = 1, 6 do more_elsewhere[static] = sprite(48, static, 101, true) end
+load(48, { [0] = elsewhere_button, table.unpack(more_elsewhere) })
+fresh_swapper.start(groups.names(all_on))
+tick(400)
+rebuilt_button.spriteID = 101
+for _ = 1, 9 do
+  if rebuilt_button.spriteID ~= -1 then logic() draw() end
+end
+assert(rebuilt_button.spriteID == -1, "the game rebuilt a button: swapped again at its turn")
+beside_reads.reads, elsewhere_reads.reads = 0, 0
+for _ = 1, 10 do logic() draw() end
+assert(beside_reads.reads >= 10, "a button in the same interface is checked after every update, not " .. beside_reads.reads .. " times in 10")
+assert(elsewhere_reads.reads <= 4, "one in another interface only in its turn, not " .. elsewhere_reads.reads .. " times in 10")
+-- the game changing a part there (not under the mouse) makes it such an interface too: the first
+-- change is found at its turn, what follows before the next frame
+tick(60)
+elsewhere_button.spriteID = 102
+tick(9)
+assert(elsewhere_button.spriteID == -1, "a change in the other interface: swapped again at its turn")
+for static = 1, 6 do
+  logic()
+  more_elsewhere[static].spriteID = 102
+  draw()
+  assert(more_elsewhere[static].spriteID == -1, "change " .. static .. " that followed there: swapped again before the next frame")
+end
+-- a part the game keeps setting on frames between updates stays hot without its interface
+-- counting as changed: when the game then sets it in an update, that's still caught before the
+-- next frame
+tick(60)
+elsewhere_button.spriteID = 102
+tick(9)
+for _ = 1, 20 do
+  logic() draw()
+  elsewhere_button.spriteID = 102
+  draw()
+end
+for round = 1, 5 do
+  logic()
+  elsewhere_button.spriteID = 102
+  draw()
+  assert(elsewhere_button.spriteID == -1, "round " .. round .. ": a hot part set in an update is swapped again before the next frame")
+  elsewhere_button.spriteID = 102
+  draw()
+end
+fresh_swapper.stop()
+loaded[47], loaded[48] = nil, nil
+
+-- a key press makes the plugin look for what it opened, like something from the server does, but
+-- isn't itself something happening: most presses open nothing, and a held key repeats
+local interface_watcher = require("src/game/interface_watcher")
+local key_watch = interface_watcher.start("key-press-test", function () end, function () return false end)
+tick(200)
+assert(not interface_watcher.is_alert(key_watch) and not interface_watcher.is_busy(key_watch), "quiet after a while")
+interface_watcher.player_did_something(key_watch)
+assert(interface_watcher.is_alert(key_watch), "alert after a key press")
+assert(not interface_watcher.is_busy(key_watch), "but not busy")
+tick(5)
+assert(not interface_watcher.is_alert(key_watch), "and not alert for long")
+interface_watcher.stop(key_watch)
 
 -- nothing above made the plugin print an error (but for the one asked for)
 assert(#errors == 1, "unexpected error: " .. tostring(errors[2]))
