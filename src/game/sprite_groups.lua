@@ -41,7 +41,7 @@ sprite_groups.all = {
     },
     {
         -- Tiles the game repeats to fill a window, or the middle of a frame built from 3x3 pieces
-        -- (piece 4), which the game stretches to fill the frame, so they fit whatever their size.
+        -- (piece 4), which the game repeats to fill the frame too, so they fit whatever their size.
         name = "backgrounds",
         patterns = { "^RS3_[A-Z_]*CONTENT_TILE$", "^RS3_CONTENT_FRAME_4$", "^RS3_PARENT_CONTENT_TAB_FRAME_4$", "^OLD_BACKGROUND_TEXTURE$" },
         changes_often = false,
